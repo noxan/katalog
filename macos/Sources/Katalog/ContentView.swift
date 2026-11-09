@@ -148,7 +148,7 @@ struct ContentView: View {
         }
         .sheet(item: $sheet) { route in
             switch route {
-            case .detail(let book): DetailView(book: book)
+            case .detail(let book): DetailView(book: book, ordered: ordered)
             case .edit(let book): EditView(book: book) { _ in }
             }
         }
