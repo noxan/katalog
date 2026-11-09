@@ -1,3 +1,43 @@
+# App: open tasks
+
+From the November 2026 codebase review. IDs match the review discussion.
+
+## Usability
+
+- [ ] **U2: Detect Kindles by structure.** `isKindle` (`KindleWatcher.swift`) matches
+  "kindle" in the volume name, so a renamed Kindle is missed and "Kindle Backup"
+  is matched. Check for `documents/` and `system/` at the volume root instead.
+- [ ] **U6: Reference mode under the sandbox.** Books imported with "Copy files to
+  library" off have no saved bookmark, so edit and send fail with "file missing"
+  after a relaunch. Decide: (a) store a security-scoped bookmark per referenced
+  file (new DB column), or (b) drop the mode and always copy.
+- [ ] **U7: Multi-select in the grid.** Decide the gesture first: click selects and
+  double-click/Return/Space opens (Finder convention), or keep click-opens and
+  use Cmd-click to select. Then: Shift/Cmd-click and Cmd-A, context and Book menu
+  acting on the selection (send, remove from Kindle, remove), Kindle sends queued
+  one at a time. Batch metadata editing is out of scope. `ContentView.body` is at
+  the type-checker's limit and needs splitting first.
+
+## Follow-ups
+
+- [ ] Run the app end to end: the review fixes were compiled and unit-tested, not
+  exercised in the UI or against a Kindle.
+- [ ] Check MOBI record padding on a physical Kindle with a Cyrillic or CJK book.
+  A record with no whitespace or tags still gets a visible pad space, and
+  whitespace inside `<pre>` is not special-cased (`pad_to_utf8_records`).
+- [ ] Import cancel is only discoverable through the toolbar ring's tooltip; the
+  "Import anyway" path from the duplicate dialog is neither chunked nor cancellable.
+- [ ] When the library folder is unreachable and the default is used for the
+  session, Settings still shows the unreachable path.
+- [ ] An import that starts while the restored-books scan is already running can
+  still race it and index a file twice.
+- [ ] Kindle remove skips a title-only match whose file has no readable author;
+  the user is told to remove it in Finder.
+- [ ] An ISBN that is the epub's unique-identifier cannot be cleared from the
+  file, so a re-import brings it back.
+- [ ] Books left in a former library folder are no longer organized or trashed
+  by Katalog; there is no way to move them later.
+
 # MOBI converter gaps
 
 Goal: Kindle-compatible output with equivalent reading/navigation behavior to
