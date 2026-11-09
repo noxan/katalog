@@ -124,21 +124,26 @@ final class KindleWatcher: NSObject, ObservableObject {
             deviceKeys = []; scanProgress = (0, 0); scanning = false; return
         }
 
-        // Enumerate up front so the UI immediately gets a real total. Clear old
-        // keys because they may belong to a Kindle that was just unplugged.
-        let scans = devices.map { ($0, bookFiles(in: $0.documents)) }
-        let total = scans.reduce(0) { $0 + $1.1.count }
-        Self.log.info("rescan: ebook files=\(total)")
+        // Clear old keys because they may belong to a Kindle that was just
+        // unplugged. Enumerating documents/ walks the device over USB, so it
+        // happens in the background; the total is published once it is known.
         deviceKeys = []
-        scanProgress = (0, total)
-        scanning = total > 0
-        guard total > 0 else {
-            Self.log.error("rescan: no ebook files visible")
-            return
-        }
+        scanProgress = (0, 0)
+        scanning = true
+        let devices = self.devices
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { return }
+            let scans = devices.map { ($0, self.bookFiles(in: $0.documents)) }
+            let total = scans.reduce(0) { $0 + $1.1.count }
+            Self.log.info("rescan: ebook files=\(total)")
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.scanGeneration == generation else { return }
+                self.scanProgress = (0, total)
+                self.scanning = total > 0
+                if total == 0 { Self.log.error("rescan: no ebook files visible") }
+            }
+            guard total > 0 else { return }
             var done = 0
             for (device, files) in scans {
                 self.scanKeys(device, files: files) { keys in
