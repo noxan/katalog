@@ -55,6 +55,10 @@ final class LibraryStore: ObservableObject {
         didSet { UserDefaults.standard.set(keepOrganized, forKey: "keepOrganized") }
     }
 
+    /// Set when the chosen books folder couldn't be opened and the default one
+    /// is used for this session instead. The saved preference is left alone.
+    @Published var openError: String?
+
     private var lib: Library
 
     /// Library root (Application Support/Katalog). The db lives here always;
@@ -76,6 +80,17 @@ final class LibraryStore: ObservableObject {
 
     private static let bookmarkKey = "booksDirBookmark"
 
+    /// Open the library, falling back to the default books folder when the
+    /// chosen one is unreachable (unplugged drive, stale bookmark). Returns
+    /// the failed path as the second value.
+    private static func open(booksDir: String) -> (Library, String?) {
+        do {
+            return (try Library.open(dbPath: dbPath, booksDir: booksDir), nil)
+        } catch {
+            return (try! Library.open(dbPath: dbPath, booksDir: defaultBooksDir), booksDir)
+        }
+    }
+
     init() {
         let d = UserDefaults.standard
         // A resolved bookmark wins over the stored path: it follows the folder
@@ -85,7 +100,7 @@ final class LibraryStore: ObservableObject {
         booksDir = dir
         copyOnImport = d.object(forKey: "copyOnImport") as? Bool ?? true
         keepOrganized = d.object(forKey: "keepOrganized") as? Bool ?? true
-        lib = try! Library.open(dbPath: Self.dbPath, booksDir: dir)
+        (lib, openError) = Self.open(booksDir: dir)
         refresh()
     }
 
@@ -102,7 +117,7 @@ final class LibraryStore: ObservableObject {
     }
 
     private func reopen() {
-        lib = try! Library.open(dbPath: Self.dbPath, booksDir: booksDir)
+        (lib, openError) = Self.open(booksDir: booksDir)
         refresh()
     }
 

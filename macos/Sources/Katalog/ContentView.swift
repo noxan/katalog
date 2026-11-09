@@ -73,6 +73,13 @@ struct ContentView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Theme.bg)
+        .alert("Library folder unavailable",
+               isPresented: Binding(get: { store.openError != nil },
+                                    set: { if !$0 { store.openError = nil } })) {
+            Button("OK") {}
+        } message: {
+            Text("The library folder at \(store.openError ?? "") couldn't be opened. The default location is used for now.")
+        }
         // Array equality short-circuits on identical storage, so an unchanged
         // library costs a pointer compare here, not a re-sort.
         .onChange(of: OrderKey(books: store.books, sort: sortOrder, group: grouping),
