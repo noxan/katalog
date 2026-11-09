@@ -328,6 +328,34 @@ pub fn write_metadata(path: &Path, edit: &EpubEdit) -> Result<(), String> {
     Ok(())
 }
 
+/// Give the cover a plain filename when its manifest href is percent-encoded
+/// (spaces, commas, parentheses…). Finder's EPUB thumbnailer doesn't decode
+/// such hrefs and falls back to the generic icon. Returns whether the file
+/// was rewritten.
+// ponytail: adds a copy instead of renaming, since XHTML pages may reference
+// the old file and rbook doesn't cascade href changes into them. Costs one
+// duplicate image; rewrite the references if that size ever matters.
+pub fn normalize_cover(path: &Path) -> Result<bool, String> {
+    let mut epub = rbook::Epub::open(path).map_err(|e| format!("open epub: {e}"))?;
+    let bytes = match epub.manifest().cover_image() {
+        Some(entry) if entry.href_raw().as_str().contains('%') => entry
+            .read_bytes()
+            .map_err(|e| format!("read cover: {e}"))?
+            .to_vec(),
+        _ => return Ok(false),
+    };
+    let name = format!("katalog-cover.{}", cover_ext(&bytes));
+    // `cover_image` unmarks the old entry and repoints the EPUB 2 cover meta.
+    let tmp = path.with_extension("epub.tmp");
+    epub.edit()
+        .cover_image((name.as_str(), bytes))
+        .write()
+        .save(&tmp)
+        .map_err(|e| format!("save epub: {e}"))?;
+    std::fs::rename(&tmp, path).map_err(|e| format!("replace epub: {e}"))?;
+    Ok(true)
+}
+
 /// Extension for a cover image, sniffed from its bytes so the epub manifest's
 /// media-type matches the content. Falls back to jpg.
 fn cover_ext(bytes: &[u8]) -> &'static str {

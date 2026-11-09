@@ -31,6 +31,26 @@ private enum Bookmark {
         if stale { save(url, key: key) }  // volumes move; re-stamp while we can
         return url
     }
+
+    /// Remember one more folder under `key`, for folders the library has left
+    /// but whose books it still references.
+    static func append(_ url: URL, key: String) {
+        guard let data = try? url.bookmarkData(options: .withSecurityScope,
+                                               includingResourceValuesForKeys: nil,
+                                               relativeTo: nil) else { return }
+        let d = UserDefaults.standard
+        d.set((d.array(forKey: key) as? [Data] ?? []) + [data], forKey: key)
+    }
+
+    /// Open access to every folder remembered with `append`.
+    static func resolveAll(key: String) {
+        for data in UserDefaults.standard.array(forKey: key) as? [Data] ?? [] {
+            var stale = false
+            _ = (try? URL(resolvingBookmarkData: data, options: .withSecurityScope,
+                          relativeTo: nil, bookmarkDataIsStale: &stale))?
+                .startAccessingSecurityScopedResource()
+        }
+    }
 }
 
 /// What an import could not bring in, plus how many books it did.
@@ -46,7 +66,7 @@ final class LibraryStore: ObservableObject {
     @Published private(set) var books: [Book] = []
 
     /// Where imported epubs are stored. Changing it re-opens the library. Set it
-    /// through `setBooksDir`/`resetBooksDir` so the bookmark stays in step.
+    /// through `changeBooksDir` so the bookmark stays in step.
     @Published private(set) var booksDir: String {
         didSet {
             UserDefaults.standard.set(booksDir, forKey: "booksDir")
@@ -86,6 +106,8 @@ final class LibraryStore: ObservableObject {
     }
 
     private static let bookmarkKey = "booksDirBookmark"
+    /// Earlier library folders that still hold books left in place.
+    private static let formerDirsKey = "formerBooksDirBookmarks"
 
     /// Open the library, falling back to the default books folder when the
     /// chosen one is unreachable (unplugged drive, stale bookmark). Returns
@@ -104,6 +126,7 @@ final class LibraryStore: ObservableObject {
         // if the user moved or renamed it, and it opens sandbox access.
         let dir = Bookmark.resolve(key: Self.bookmarkKey)?.path
             ?? d.string(forKey: "booksDir") ?? Self.defaultBooksDir
+        Bookmark.resolveAll(key: Self.formerDirsKey)
         booksDir = dir
         copyOnImport = d.object(forKey: "copyOnImport") as? Bool ?? true
         keepOrganized = d.object(forKey: "keepOrganized") as? Bool ?? true
@@ -111,16 +134,32 @@ final class LibraryStore: ObservableObject {
         refresh()
     }
 
-    /// Point the library at a user-picked folder. The bookmark has to be taken
-    /// here, while the open panel's grant is still live.
-    func setBooksDir(_ url: URL) {
-        Bookmark.save(url, key: Self.bookmarkKey)
-        booksDir = url.path
-    }
-
-    func resetBooksDir() {
-        Bookmark.clear(key: Self.bookmarkKey)
-        booksDir = Self.defaultBooksDir
+    /// Point the library at another folder; nil means the default location.
+    /// With `moveBooks` the managed files move there first. Books that stay
+    /// behind (by choice, or because a move failed) remain in the library and
+    /// reachable, but are no longer managed. Returns one message per book that
+    /// could not be moved. Call while the open panel's grant is still live: the
+    /// bookmark has to be taken then.
+    func changeBooksDir(to url: URL?, moveBooks: Bool) async -> [String] {
+        let old = booksDir
+        let target = url?.path ?? Self.defaultBooksDir
+        var failed: [String] = []
+        if moveBooks {
+            activeImports += 1  // keeps the restored-books scan out of the way
+            defer { activeImports -= 1 }
+            let lib = self.lib
+            failed = await Task.detached(priority: .userInitiated) {
+                do { return try lib.moveBooks(newDir: target) }
+                catch { return [error.localizedDescription] }
+            }.value
+        }
+        if (!moveBooks || !failed.isEmpty) && old != Self.defaultBooksDir {
+            Bookmark.append(URL(fileURLWithPath: old, isDirectory: true), key: Self.formerDirsKey)
+        }
+        if let url { Bookmark.save(url, key: Self.bookmarkKey) }
+        else { Bookmark.clear(key: Self.bookmarkKey) }
+        booksDir = target
+        return failed
     }
 
     private func reopen() {

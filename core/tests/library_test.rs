@@ -194,3 +194,25 @@ fn move_books_relocates_managed_files_and_leaves_referenced_ones() {
     lib.remove(moved.id).unwrap();
     assert!(!Path::new(&moved.file_path).exists());
 }
+
+#[test]
+fn import_gives_a_percent_encoded_cover_a_plain_filename() {
+    let tmp = tempfile::tempdir().unwrap();
+    // A source whose cover href needs percent-encoding, as Finder can't thumbnail.
+    let src = tmp.path().join("src.epub");
+    let mut epub = rbook::Epub::open(fixture()).unwrap();
+    epub.manifest_mut().cover_image_mut().unwrap().set_href("my%20cover%2C%20(1).png");
+    epub.edit().write().save(&src).unwrap();
+    let original = std::fs::read(&src).unwrap();
+
+    let db = tmp.path().join("library.db").to_string_lossy().into_owned();
+    let books = tmp.path().join("books").to_string_lossy().into_owned();
+    let lib = katalog::Library::open(db, books).unwrap();
+    let book = lib.import(src.to_string_lossy().into_owned(), true, true).unwrap();
+
+    let imported = rbook::Epub::open(&book.file_path).unwrap();
+    let cover = imported.manifest().cover_image().unwrap();
+    assert_eq!(cover.href_raw().as_str(), "katalog-cover.png");
+    assert!(!cover.read_bytes().unwrap().is_empty());
+    assert_eq!(std::fs::read(&src).unwrap(), original, "source untouched");
+}

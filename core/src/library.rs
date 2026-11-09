@@ -554,6 +554,9 @@ impl Library {
             fs::create_dir_all(dest.parent().unwrap_or(&self.books_dir))?;
             let dest = free_path(dest);
             fs::copy(src, &dest)?;
+            // Best effort, managed copies only: a file imported in place is the
+            // user's and stays untouched.
+            let _ = epub::normalize_cover(&dest);
             dest
         } else {
             src.to_path_buf()

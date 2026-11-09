@@ -6,6 +6,7 @@ struct SettingsView: View {
     @AppStorage("gridStyle") private var gridStyle: GridStyle = .compact
     @AppStorage("sortOrder") private var sortOrder: SortOrder = .dateAdded
     @AppStorage("grouping") private var grouping: Grouping = .series
+    @State private var moving = false  // books are being moved to a new folder
 
     var body: some View {
         Form {
@@ -29,9 +30,11 @@ struct SettingsView: View {
                 }
                 HStack {
                     Button("Change…") { chooseFolder() }
-                    Button("Reset") { store.resetBooksDir() }
+                    Button("Reset") { change(to: nil) }
+                    if moving { ProgressView().controlSize(.small) }
                     Spacer()
                 }
+                .disabled(moving)
             }
 
             Section {
@@ -63,8 +66,38 @@ struct SettingsView: View {
         panel.allowsMultipleSelection = false
         panel.prompt = "Choose"
         panel.directoryURL = URL(fileURLWithPath: store.booksDir)
-        if panel.runModal() == .OK, let url = panel.url {
-            store.setBooksDir(url)
+        if panel.runModal() == .OK, let url = panel.url { change(to: url) }
+    }
+
+    /// Switch the library folder (nil = default), first asking what to do with
+    /// the books already in the current one.
+    private func change(to url: URL?) {
+        guard (url?.path ?? LibraryStore.defaultBooksDir) != store.booksDir else { return }
+        var move = false
+        if store.books.contains(where: store.isManaged) {
+            let alert = NSAlert()
+            alert.messageText = "Move existing books to the new location?"
+            alert.informativeText = "Books left in place stay in the library, but Katalog no longer organizes their files or moves them to the Trash."
+            alert.addButton(withTitle: "Move Books")
+            alert.addButton(withTitle: "Leave in Place")
+            alert.addButton(withTitle: "Cancel")
+            switch alert.runModal() {
+            case .alertFirstButtonReturn: move = true
+            case .alertSecondButtonReturn: break
+            default: return
+            }
+        }
+        moving = true
+        Task {
+            let failed = await store.changeBooksDir(to: url, moveBooks: move)
+            moving = false
+            guard !failed.isEmpty else { return }
+            let alert = NSAlert()
+            alert.messageText = failed.count == 1 ? "1 book couldn't be moved"
+                                                  : "\(failed.count) books couldn't be moved"
+            alert.informativeText = (failed.prefix(5) + (failed.count > 5 ? ["…and \(failed.count - 5) more."] : []))
+                .joined(separator: "\n") + "\nThey stay in the old folder."
+            alert.runModal()
         }
     }
 }
