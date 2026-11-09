@@ -41,7 +41,10 @@ struct DetailView: View {
         .overlay(alignment: .topTrailing) { chrome }
         .contextMenu { menuItems }
         .onChange(of: book.id) { status = nil }
-        .task(id: book.id) { book = (try? store.cachePageCount(book)) ?? book }
+        .task(id: book.id) {
+            let id = book.id
+            if let updated = try? await store.cachePageCount(book), book.id == id { book = updated }
+        }
         .sheet(isPresented: $editing) {
             EditView(book: book) { book = $0 }
         }

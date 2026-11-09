@@ -27,6 +27,7 @@ struct EditView: View {
     @State private var removeCover = false  // set when the cover is removed
     @State private var dropTargeted = false
     @State private var error: String?
+    @State private var saving = false       // save in flight (epub rewrite), blocks resubmit
     @State private var fetching = false     // applying a picked result (cover download)
     @State private var showingSearch = false
 
@@ -71,10 +72,12 @@ struct EditView: View {
                 Spacer()
                 Button("Cancel") { dismiss() }
                     .keyboardShortcut(.cancelAction)
+                    .disabled(saving)  // the rewrite can't be aborted midway
+                if saving { ProgressView().controlSize(.small) }
                 Button("Save") { save() }
                     .keyboardShortcut(.defaultAction)
                     .buttonStyle(.borderedProminent)
-                    .disabled(title.trimmingCharacters(in: .whitespaces).isEmpty)
+                    .disabled(saving || title.trimmingCharacters(in: .whitespaces).isEmpty)
             }
         }
         .padding(Theme.spacing * 1.4)
@@ -302,13 +305,17 @@ struct EditView: View {
             cover: coverData,
             removeCover: removeCover
         )
-        do {
-            let saved = try store.update(book, edit)
-            onSaved(saved)
-            dismiss()
-        } catch {
-            NSLog("Katalog: save failed for \(book.filePath): \(error)")
-            self.error = "Couldn't save: \(error.localizedDescription)"
+        saving = true
+        Task {
+            defer { saving = false }
+            do {
+                let saved = try await store.update(book, edit)
+                onSaved(saved)
+                dismiss()
+            } catch {
+                NSLog("Katalog: save failed for \(book.filePath): \(error)")
+                self.error = "Couldn't save: \(error.localizedDescription)"
+            }
         }
     }
 

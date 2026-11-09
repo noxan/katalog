@@ -256,14 +256,20 @@ final class LibraryStore: ObservableObject {
 
     /// Apply edited metadata (index + epub file + optional cover). Throws the
     /// core's error so the caller can show why it failed.
-    func update(_ book: Book, _ edit: BookEdit) throws -> Book {
-        let updated = try lib.update(id: book.id, edit: edit)
+    func update(_ book: Book, _ edit: BookEdit) async throws -> Book {
+        let lib = self.lib
+        let updated = try await Task.detached(priority: .userInitiated) {
+            try lib.update(id: book.id, edit: edit)
+        }.value
         refresh()
         return updated
     }
 
-    func cachePageCount(_ book: Book) throws -> Book {
-        let updated = try lib.cachePageCount(id: book.id)
+    func cachePageCount(_ book: Book) async throws -> Book {
+        let lib = self.lib
+        let updated = try await Task.detached(priority: .utility) {
+            try lib.cachePageCount(id: book.id)
+        }.value
         if let i = books.firstIndex(where: { $0.id == book.id }) { books[i] = updated }
         return updated
     }
