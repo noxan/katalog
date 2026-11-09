@@ -125,6 +125,11 @@ final class LibraryStore: ObservableObject {
         books = (try? lib.list()) ?? []
     }
 
+    /// Imports (and restored-book scans) currently running. `books` only catches
+    /// up when a batch finishes, so `importRestoredBooks` must not scan meanwhile:
+    /// it would index files already copied but not yet listed a second time.
+    private var activeImports = 0
+
     /// Import one file. Parsing + copying is seconds of work per book, so it runs
     /// off the main thread; the caller decides when to `refresh()`.
     /// ponytail: `Library` is Sendable (the Rust side is mutex-guarded), so the
@@ -139,12 +144,16 @@ final class LibraryStore: ObservableObject {
     }
 
     func importBook(_ url: URL) async throws {
+        activeImports += 1
+        defer { activeImports -= 1 }
         try await importOne(url)
         refresh()
     }
 
     /// Import files whose duplicate prompt the user already resolved.
     func importAll(_ urls: [URL]) async {
+        activeImports += 1
+        defer { activeImports -= 1 }
         for url in urls { try? await importOne(url) }
         refresh()  // one list() for the whole batch, not one per book
     }
@@ -185,6 +194,8 @@ final class LibraryStore: ObservableObject {
     /// One core call for the whole batch — it parses each epub once and builds
     /// the match index once, instead of a parse-and-scan per file per phase.
     func importBatch(_ urls: [URL]) async -> [DuplicatePrompt] {
+        activeImports += 1
+        defer { activeImports -= 1 }
         let (lib, copy, organize) = (self.lib, copyOnImport, keepOrganized)
         let hits = await Task.detached(priority: .userInitiated) { () -> [DuplicateHit?] in
             let scoped = urls.filter { $0.startAccessingSecurityScopedResource() }
@@ -222,6 +233,9 @@ final class LibraryStore: ObservableObject {
     /// inside the managed folder that have no database row and index them in
     /// place. This also recovers files copied into the managed folder manually.
     func importRestoredBooks() async {
+        guard activeImports == 0 else { return }
+        activeImports += 1
+        defer { activeImports -= 1 }
         let root = URL(fileURLWithPath: booksDir, isDirectory: true)
         let known = Set(books.map { URL(fileURLWithPath: $0.filePath).standardizedFileURL.path })
         let candidates = epubURLs(from: [root]).filter {
