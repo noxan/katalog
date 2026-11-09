@@ -75,10 +75,17 @@ enum MetadataFetch {
         return work.description?.text
     }
 
+    /// Largest cover download we accept.
+    private static let maxCoverBytes = 10 * 1024 * 1024
+
     /// Download cover image bytes from a URL.
     static func coverData(from url: URL) async throws -> Data? {
         let (data, resp) = try await URLSession.shared.data(from: url)
         try check(resp, data)
+        if resp.expectedContentLength > maxCoverBytes || data.count > maxCoverBytes {
+            throw NSError(domain: "MetadataFetch", code: 0,
+                          userInfo: [NSLocalizedDescriptionKey: "Cover image is too large (limit 10 MB)."])
+        }
         return data.isEmpty ? nil : data
     }
 
