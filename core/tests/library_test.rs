@@ -115,6 +115,16 @@ fn file_keys_reads_epub_and_falls_back_for_unparseable_mobi() {
 }
 
 #[test]
+fn file_authors_reads_epub_and_is_empty_for_unparseable_files() {
+    assert!(!katalog::library::file_authors(fixture()).is_empty());
+
+    let tmp = tempfile::tempdir().unwrap();
+    let f = tmp.path().join("Some Great Book.azw3");
+    std::fs::write(&f, b"not a real mobi file").unwrap();
+    assert!(katalog::library::file_authors(f.to_string_lossy().into_owned()).is_empty());
+}
+
+#[test]
 fn import_in_place_does_not_copy_or_delete_source() {
     let tmp = tempfile::tempdir().unwrap();
     let db = tmp.path().join("library.db").to_string_lossy().into_owned();

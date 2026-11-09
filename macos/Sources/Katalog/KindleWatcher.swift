@@ -417,23 +417,34 @@ final class KindleWatcher: NSObject, ObservableObject {
         DispatchQueue.main.async { self.deviceKeys.formUnion(added) }
     }
 
-    /// Delete every copy of this book from the device — matched by the same keys
-    /// the "on device" badge uses, so what shows as present is exactly what we
-    /// remove. Also clears the `.sdr` sidecar folder Kindle keeps per book.
+    /// Delete this book's copies from the device. A file goes only if it shares
+    /// an ISBN, is the file Katalog wrote (`deviceFilename`), or matches by title
+    /// and its author is confirmed to match — a different book with the same
+    /// title must survive. Also clears the `.sdr` sidecar folder Kindle keeps.
     private func performRemove(_ book: Book, from device: Device) throws {
         let fm = FileManager.default
         let keys = Set(bookKeys(title: book.title, isbn: book.isbn))
+        let bookAuthors = book.authors.flatMap(Self.authorForms)
         indexLock.lock()
         let index = loadIndex(device)
         indexLock.unlock()
         var removedKeys: [String] = []
+        var skipped = false
         for file in bookFiles(in: device.documents) {
             let key = lpath(file, on: device)
             // Match against cached keys — parsing every file here is what made
             // remove slow (it re-read all books to find the one to delete). Fall
             // back to a parse only for a file the index doesn't know yet.
-            let fileK = index[key]?.keys ?? (try? fileKeys(path: file.path)) ?? []
-            guard !Set(fileK).isDisjoint(with: keys) else { continue }
+            let fileK = Set(index[key]?.keys ?? (try? fileKeys(path: file.path)) ?? [])
+            guard !fileK.isDisjoint(with: keys) else { continue }
+            let sharesISBN = fileK.intersection(keys).contains { $0.hasPrefix("isbn:") }
+            if !sharesISBN && file.lastPathComponent != book.deviceFilename {
+                let deviceAuthors = fileAuthors(path: file.path).flatMap(Self.authorForms)
+                if deviceAuthors.isEmpty || Set(deviceAuthors).isDisjoint(with: bookAuthors) {
+                    skipped = true
+                    continue
+                }
+            }
             try fm.removeItem(at: file)
             removedKeys.append(key)
             let sidecar = file.deletingPathExtension().appendingPathExtension("sdr")
@@ -455,6 +466,22 @@ final class KindleWatcher: NSObject, ObservableObject {
         // would need per-device key sets; mount/unmount rescan rebuilds the union.
         // Callers run this off the main thread (the scan is slow I/O), so hop back
         // to update the @Published set.
-        DispatchQueue.main.async { self.deviceKeys.subtract(keys) }
+        if !removedKeys.isEmpty { DispatchQueue.main.async { self.deviceKeys.subtract(keys) } }
+        else if skipped {
+            throw NSError(domain: "Katalog", code: 1, userInfo: [NSLocalizedDescriptionKey:
+                "Found a book with this title on the device, but couldn't confirm it is the same book. Remove it in Finder."])
+        }
+    }
+
+    /// Normalized author names: a MOBI author string may join several with ";"
+    /// or "&". Each becomes a sorted token set, so "Le Guin, Ursula K." equals
+    /// "Ursula K. Le Guin".
+    private static func authorForms(_ raw: String) -> [String] {
+        raw.split(whereSeparator: { $0 == ";" || $0 == "&" }).compactMap { part in
+            let tokens = part.lowercased()
+                .split(whereSeparator: { !($0.isLetter || $0.isNumber) })
+                .map(String.init).sorted()
+            return tokens.isEmpty ? nil : tokens.joined(separator: " ")
+        }
     }
 }

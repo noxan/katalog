@@ -447,6 +447,29 @@ pub fn file_keys(path: String) -> Result<Vec<String>, KatalogError> {
     }
 }
 
+/// Authors from a file's own metadata, for confirming a title match is the same
+/// book. Empty for unknown formats or any parse failure.
+#[uniffi::export]
+pub fn file_authors(path: String) -> Vec<String> {
+    let p = PathBuf::from(&path);
+    let ext = p
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    match ext.as_str() {
+        "epub" => epub::parse_metadata(&p).map(|m| m.authors).unwrap_or_default(),
+        "mobi" | "azw" | "azw3" | "prc" => std::panic::catch_unwind(|| {
+            mobi::Mobi::from_path(&p).ok().and_then(|m| m.author())
+        })
+        .ok()
+        .flatten()
+        .into_iter()
+        .collect(),
+        _ => Vec::new(),
+    }
+}
+
 fn filestem(p: &Path) -> &str {
     p.file_stem().and_then(|s| s.to_str()).unwrap_or_default()
 }
