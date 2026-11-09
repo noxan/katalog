@@ -579,11 +579,14 @@ fn build_record0(
 }
 
 /// Pad so every 4096-byte boundary lands on a UTF-8 character boundary.
-/// Returns (padded html, pads as (old_offset_where_next_content_starts, n_spaces)).
+/// The pad spaces go where HTML rendering ignores them (after whitespace in text, or before a
+/// tag), not at the split point, which is usually mid-word.
+/// Returns (padded html, pads as (old_offset_where_pad_is_inserted, n_spaces)).
 fn pad_to_utf8_records(html: &[u8]) -> (Vec<u8>, Vec<(usize, usize)>) {
     let mut out = Vec::with_capacity(html.len());
     let mut pads = Vec::new();
     let mut pos = 0;
+    let mut in_tag = false;
     while pos < html.len() {
         let remaining = html.len() - pos;
         if remaining <= TEXT_RECORD_SIZE {
@@ -595,12 +598,36 @@ fn pad_to_utf8_records(html: &[u8]) -> (Vec<u8>, Vec<(usize, usize)>) {
             end -= 1;
         }
         // shortcut: if a whole record were invalid UTF-8 we'd loop forever; impossible for our HTML.
-        let take = end - pos;
-        out.extend_from_slice(&html[pos..end]);
-        if take < TEXT_RECORD_SIZE {
-            let n = TEXT_RECORD_SIZE - take;
+        let n = TEXT_RECORD_SIZE - (end - pos);
+        // Last safe insertion point in [pos, end]: after whitespace in text, else before a tag.
+        let (mut after_ws, mut before_tag) = (None, None);
+        for i in pos..=end {
+            if !in_tag {
+                if i > pos && html[i - 1].is_ascii_whitespace() {
+                    after_ws = Some(i);
+                }
+                if html[i] == b'<' {
+                    before_tag = Some(i);
+                }
+            }
+            if i < end {
+                match html[i] {
+                    b'<' => in_tag = true,
+                    b'>' => in_tag = false,
+                    _ => {}
+                }
+            }
+        }
+        if n == 0 {
+            out.extend_from_slice(&html[pos..end]);
+        } else {
+            // ponytail: with no whitespace/tag in the record (e.g. 4 KB of bare CJK) we pad at
+            // the split point, which renders as a visible space.
+            let at = after_ws.or(before_tag).unwrap_or(end);
+            out.extend_from_slice(&html[pos..at]);
             out.extend(std::iter::repeat(b' ').take(n));
-            pads.push((end, n));
+            out.extend_from_slice(&html[at..end]);
+            pads.push((at, n));
         }
         pos = end;
     }
@@ -983,7 +1010,8 @@ mod tests {
 
     #[test]
     fn text_records_pad_utf8_splits_to_exact_4096() {
-        // "é" is 2 bytes (c3 a9); placed so byte 4096 would split it.
+        // "é" is 2 bytes (c3 a9); placed so byte 4096 would split it. No whitespace or tag in
+        // the record, so the pad falls back to the split point.
         let text = format!("{}éx", "a".repeat(TEXT_RECORD_SIZE - 1));
         let (padded, pads) = pad_to_utf8_records(text.as_bytes());
         assert_eq!(pads, vec![(TEXT_RECORD_SIZE - 1, 1)]);
@@ -994,6 +1022,40 @@ mod tests {
         assert!(recs[0].ends_with(b" ")); // one pad space
         assert_eq!(recs[1], b"\xc3\xa9x");
         assert_eq!(remap_offset(TEXT_RECORD_SIZE - 1, &pads), TEXT_RECORD_SIZE);
+    }
+
+    fn assert_records_ok(padded: &[u8]) {
+        let recs: Vec<_> = padded.chunks(TEXT_RECORD_SIZE).collect();
+        for r in &recs[..recs.len() - 1] {
+            assert_eq!(r.len(), TEXT_RECORD_SIZE);
+            assert!(std::str::from_utf8(r).is_ok());
+        }
+    }
+
+    #[test]
+    fn pad_goes_after_earlier_space_not_mid_word() {
+        // "ab " + 4089 a + "caf" = 4095 bytes, so "é" straddles the boundary.
+        let text = format!("ab {}caf\u{e9}x", "a".repeat(TEXT_RECORD_SIZE - 7));
+        let (padded, pads) = pad_to_utf8_records(text.as_bytes());
+        assert_eq!(pads, vec![(3, 1)]);
+        assert_eq!(&padded[..4], b"ab  ");
+        assert!(padded.windows(5).any(|w| w == "café".as_bytes()));
+        assert_records_ok(&padded);
+        assert_eq!(remap_offset(2, &pads), 2);
+        assert_eq!(remap_offset(3, &pads), 4);
+        assert_eq!(remap_offset(4000, &pads), 4001);
+    }
+
+    #[test]
+    fn pad_never_lands_inside_a_tag() {
+        let tag = "<a href=\"x\" filepos=\"0000000000\">";
+        let text = format!("{tag}{}\u{e9}x", "a".repeat(TEXT_RECORD_SIZE - tag.len() - 1));
+        let (padded, pads) = pad_to_utf8_records(text.as_bytes());
+        // Spaces inside the tag are skipped; the tag start is the only safe point.
+        assert_eq!(pads, vec![(0, 1)]);
+        assert_eq!(&padded[..1], b" ");
+        assert_eq!(&padded[1..1 + tag.len()], tag.as_bytes());
+        assert_records_ok(&padded);
     }
 
     #[test]
