@@ -67,7 +67,9 @@ enum MetadataFetch {
     /// Fetch a work's description (not present in search results). Best-effort:
     /// returns nil on any failure so a picked result still applies.
     static func description(forWork key: String) async -> String? {
-        guard let url = URL(string: "https://openlibrary.org\(key).json") else { return nil }
+        // The key comes from the server; only accept `/works/OL<digits>W` so it can't alter the URL host.
+        guard key.range(of: #"^/works/OL[0-9]+W$"#, options: .regularExpression) != nil,
+              let url = URL(string: "https://openlibrary.org\(key).json") else { return nil }
         guard let (data, _) = try? await URLSession.shared.data(from: url),
               let work = try? JSONDecoder().decode(Work.self, from: data) else { return nil }
         return work.description?.text
