@@ -188,6 +188,11 @@ final class KindleWatcher: NSObject, ObservableObject {
         return file.path.hasPrefix(prefix) ? String(file.path.dropFirst(prefix.count)) : file.path
     }
 
+    /// Serializes every read-modify-write of the on-device index: sends, removes
+    /// and the background scan all touch it from different threads. Never held
+    /// across main-queue hops or file parsing.
+    private let indexLock = NSLock()
+
     private func loadIndex(_ dev: Device) -> [String: CacheEntry] {
         (try? JSONDecoder().decode(
             [String: CacheEntry].self, from: Data(contentsOf: indexURL(dev)))) ?? [:]
@@ -208,8 +213,21 @@ final class KindleWatcher: NSObject, ObservableObject {
         var parsed = 0
         var failures = 0
 
+        let scanned = Set(files.map { lpath($0, on: dev) })
+
         func save() {
-            guard let data = try? JSONEncoder().encode(fresh) else { return }
+            // Merge under the lock: keep entries a concurrent send recorded for
+            // files this scan never listed (still present on disk), else the
+            // rewrite from `fresh` would drop them.
+            indexLock.lock(); defer { indexLock.unlock() }
+            var merged = fresh
+            for (key, entry) in loadIndex(dev)
+            where merged[key] == nil && !scanned.contains(key)
+                && FileManager.default.fileExists(
+                    atPath: dev.volume.appendingPathComponent(key).path) {
+                merged[key] = entry
+            }
+            guard let data = try? JSONEncoder().encode(merged) else { return }
             // Atomic replacement avoids leaving a truncated index if the Kindle
             // is unplugged during a long first scan.
             try? data.write(to: indexURL(dev), options: .atomic)
@@ -380,12 +398,17 @@ final class KindleWatcher: NSObject, ObservableObject {
         // fileKeys (the same primitive scanKeys uses), so this entry is
         // indistinguishable from one a full scan would produce.
         let vals = try? dest.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
-        var index = loadIndex(device)
-        index[lpath(dest, on: device)] = CacheEntry(
+        let entry = CacheEntry(
             size: Int64(vals?.fileSize ?? 0),
             mtime: Int64(vals?.contentModificationDate?.timeIntervalSince1970 ?? 0),
             keys: (try? fileKeys(path: dest.path)) ?? [])
-        if let data = try? JSONEncoder().encode(index) { try? data.write(to: indexURL(device)) }
+        indexLock.lock()
+        var index = loadIndex(device)
+        index[lpath(dest, on: device)] = entry
+        if let data = try? JSONEncoder().encode(index) {
+            try? data.write(to: indexURL(device), options: .atomic)
+        }
+        indexLock.unlock()
         // Update the "on device" state directly rather than kicking off a full
         // background rescan (which lands late and briefly flips the button back
         // to its pre-send state). Callers run this off-main, so hop back to
@@ -400,8 +423,10 @@ final class KindleWatcher: NSObject, ObservableObject {
     private func performRemove(_ book: Book, from device: Device) throws {
         let fm = FileManager.default
         let keys = Set(bookKeys(title: book.title, isbn: book.isbn))
-        var index = loadIndex(device)
-        var prunedIndex = false
+        indexLock.lock()
+        let index = loadIndex(device)
+        indexLock.unlock()
+        var removedKeys: [String] = []
         for file in bookFiles(in: device.documents) {
             let key = lpath(file, on: device)
             // Match against cached keys — parsing every file here is what made
@@ -410,14 +435,20 @@ final class KindleWatcher: NSObject, ObservableObject {
             let fileK = index[key]?.keys ?? (try? fileKeys(path: file.path)) ?? []
             guard !Set(fileK).isDisjoint(with: keys) else { continue }
             try fm.removeItem(at: file)
-            if index.removeValue(forKey: key) != nil { prunedIndex = true }
+            removedKeys.append(key)
             let sidecar = file.deletingPathExtension().appendingPathExtension("sdr")
             if fm.fileExists(atPath: sidecar.path) { try? fm.removeItem(at: sidecar) }
         }
         // Drop the deleted files from the on-device index now, so it doesn't
         // carry dead entries until the next reconnect rebuilds it.
-        if prunedIndex, let data = try? JSONEncoder().encode(index) {
-            try? data.write(to: indexURL(device))
+        if !removedKeys.isEmpty {
+            indexLock.lock()
+            var current = loadIndex(device)
+            for key in removedKeys { current.removeValue(forKey: key) }
+            if let data = try? JSONEncoder().encode(current) {
+                try? data.write(to: indexURL(device), options: .atomic)
+            }
+            indexLock.unlock()
         }
         // ponytail: subtract the removed book's keys directly — correct for the
         // usual single connected Kindle. A book shared across two mounted devices
