@@ -300,8 +300,22 @@ impl Library {
 
         let authors = normalize_authors(edit.authors.clone());
 
-        // 1. Write metadata (and any new cover) back into the epub itself.
+        // 1. Work out the reorganized path and refuse a collision up front, so a
+        // failure leaves both the epub and the index row untouched.
         let mut file_path = PathBuf::from(&book.file_path);
+        let new_path = self
+            .reorganized_path(&file_path, &edit)
+            .filter(|p| *p != file_path);
+        if let Some(new_path) = &new_path {
+            if new_path.exists() {
+                return Err(KatalogError::Message(format!(
+                    "a file already exists at {}",
+                    new_path.display()
+                )));
+            }
+        }
+
+        // 2. Write metadata (and any new cover) back into the epub itself.
         if book.format == "epub" && file_path.exists() {
             epub::write_metadata(&file_path, &epub::EpubEdit {
                 title: &edit.title,
@@ -316,20 +330,12 @@ impl Library {
             })?;
         }
 
-        // 2. Reorganize the managed file to match a changed title/author.
-        if let Some(new_path) = self.reorganized_path(&file_path, &edit) {
-            if new_path != file_path {
-                if new_path.exists() {
-                    return Err(KatalogError::Message(format!(
-                        "a file already exists at {}",
-                        new_path.display()
-                    )));
-                }
-                fs::create_dir_all(new_path.parent().unwrap_or(&self.books_dir))?;
-                fs::rename(&file_path, &new_path)?;
-                self.prune_empty_dirs(file_path.parent().map(Path::to_path_buf));
-                file_path = new_path;
-            }
+        // Reorganize the managed file to match a changed title/author.
+        if let Some(new_path) = new_path {
+            fs::create_dir_all(new_path.parent().unwrap_or(&self.books_dir))?;
+            fs::rename(&file_path, &new_path)?;
+            self.prune_empty_dirs(file_path.parent().map(Path::to_path_buf));
+            file_path = new_path;
         }
 
         // 3. Refresh the cached cover file the UI reads, and its indexed path.

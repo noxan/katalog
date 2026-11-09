@@ -373,3 +373,27 @@ fn rbook_roundtrip_spike() {
     let opf = read_opf_bytes(&out2);
     assert_eq!(opf.matches("<dc:creator").count(), 2, "exactly two dc:creator elements");
 }
+
+/// A path collision is rejected before anything is written: the epub on disk
+/// keeps its original metadata and the index row is unchanged.
+#[test]
+fn update_collision_leaves_epub_and_row_untouched() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = lib_in(tmp.path());
+    let a = lib.import(fixture_str(), true, true).unwrap();
+    // Move A away from the fixture path, then import it again as book B.
+    let mut ea = edit_from(&a);
+    ea.title = "Other".into();
+    let a = lib.update(a.id, ea).unwrap();
+    let b = lib.import(fixture_str(), true, true).unwrap();
+    assert_ne!(a.id, b.id);
+
+    let mut eb = edit_from(&b);
+    eb.title = a.title.clone();
+    eb.authors = a.authors.clone();
+    assert!(lib.update(b.id, eb).is_err(), "collision must error");
+
+    let parsed = katalog::epub::parse(Path::new(&b.file_path)).unwrap();
+    assert_eq!(parsed.title, b.title, "epub keeps original title");
+    assert_eq!(lib.get(b.id).unwrap().unwrap().title, b.title);
+}
