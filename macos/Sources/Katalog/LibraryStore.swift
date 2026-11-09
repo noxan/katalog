@@ -162,7 +162,7 @@ final class LibraryStore: ObservableObject {
     /// selected folder. NSOpenPanel returns security-scoped URLs in a sandbox;
     /// access must begin before enumeration or FileManager can see the selected
     /// directory but silently omit protected descendants.
-    func epubURLs(from urls: [URL]) -> [URL] {
+    nonisolated func epubURLs(from urls: [URL]) -> [URL] {
         let fm = FileManager.default
         return urls.flatMap { url -> [URL] in
             // Keep parent access for the process lifetime: importBatch runs
@@ -238,20 +238,20 @@ final class LibraryStore: ObservableObject {
         defer { activeImports -= 1 }
         let root = URL(fileURLWithPath: booksDir, isDirectory: true)
         let known = Set(books.map { URL(fileURLWithPath: $0.filePath).standardizedFileURL.path })
-        let candidates = epubURLs(from: [root]).filter {
-            !known.contains($0.standardizedFileURL.path)
-        }
-        guard !candidates.isEmpty else { return }
-
         let lib = self.lib
-        await Task.detached(priority: .utility) {
+        // Walking the whole library is slow, so enumerate + filter off the main thread.
+        let imported = await Task.detached(priority: .utility) { [self] () -> Bool in
+            let candidates = epubURLs(from: [root]).filter {
+                !known.contains($0.standardizedFileURL.path)
+            }
             for url in candidates {
                 // The file is already in the managed folder. Copying it would
                 // select the same organized destination as its source.
                 _ = try? lib.import(epubPath: url.path, copy: false, organize: false)
             }
+            return !candidates.isEmpty
         }.value
-        refresh()
+        if imported { refresh() }
     }
 
     /// Apply edited metadata (index + epub file + optional cover). Throws the
