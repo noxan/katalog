@@ -191,10 +191,10 @@ struct ContentView: View {
         // Short-circuit per field: building a combined array per book ran on
         // every render/keystroke.
         return ordered.filter { book in
-            book.title.localizedCaseInsensitiveContains(query)
-                || book.authors.contains { $0.localizedCaseInsensitiveContains(query) }
+            book.title.localizedStandardContains(query)
+                || book.authors.contains { $0.localizedStandardContains(query) }
                 || [book.series, book.publisher, book.isbn].contains {
-                    $0?.localizedCaseInsensitiveContains(query) == true
+                    $0?.localizedStandardContains(query) == true
                 }
         }
     }
