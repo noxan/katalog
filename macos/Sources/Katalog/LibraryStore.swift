@@ -181,14 +181,23 @@ final class LibraryStore: ObservableObject {
         return zip(urls, hits).compactMap { url, hit in hit.map { DuplicatePrompt(url: url, hit: $0) } }
     }
 
+    /// True when the book's file lives inside the managed library folder.
+    /// Referenced (in-place) files are never touched, like the Rust core.
+    func isManaged(_ book: Book) -> Bool {
+        let root = URL(fileURLWithPath: booksDir, isDirectory: true).standardizedFileURL.path
+        let path = URL(fileURLWithPath: book.filePath).standardizedFileURL.path
+        return path.hasPrefix(root + "/")
+    }
+
     /// Move the ebook to the system Trash before removing its database row.
     /// Finder records the original path, so its Put Back action restores the
     /// file to the managed library folder instead of losing it permanently.
     func remove(_ book: Book) {
         let url = URL(fileURLWithPath: book.filePath)
-        guard !FileManager.default.fileExists(atPath: url.path)
-              || (try? FileManager.default.trashItem(at: url, resultingItemURL: nil)) != nil
-        else { return } // Never drop the index when moving the file failed.
+        if isManaged(book), FileManager.default.fileExists(atPath: url.path),
+           (try? FileManager.default.trashItem(at: url, resultingItemURL: nil)) == nil {
+            return // Never drop the index when moving the file failed.
+        }
         try? lib.remove(id: book.id)
         refresh()
     }

@@ -172,7 +172,9 @@ struct ContentView: View {
             }
             Button("Cancel", role: .cancel) { pendingRemoval = nil }
         } message: {
-            Text("The book will be moved to the Trash.")
+            Text(pendingRemoval.map(store.isManaged) ?? true
+                 ? "The book will be moved to the Trash."
+                 : "The book will be removed from the library. The file stays where it is.")
         }
     }
 
