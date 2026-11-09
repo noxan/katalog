@@ -402,6 +402,39 @@ impl Library {
             .ok_or_else(|| KatalogError::Message("book vanished after update".into()))
     }
 
+    /// Move every managed book into `new_dir`, keeping its path relative to the
+    /// library folder, and point its row at the new file. Files referenced in
+    /// place are left alone. Returns one message per book that could not be
+    /// moved; those stay where they are. Reopen the library on `new_dir` after.
+    pub fn move_books(&self, new_dir: String) -> Result<Vec<String>, KatalogError> {
+        let new_dir = PathBuf::from(new_dir);
+        let mut failed = Vec::new();
+        for book in self.list()? {
+            let old = PathBuf::from(&book.file_path);
+            let Ok(rel) = old.strip_prefix(&self.books_dir) else { continue };
+            let moved = (|| -> Result<PathBuf, KatalogError> {
+                let dest = new_dir.join(rel);
+                fs::create_dir_all(dest.parent().unwrap_or(&new_dir))?;
+                let dest = free_path(dest);
+                // rename fails across volumes; copy then delete covers that.
+                if fs::rename(&old, &dest).is_err() {
+                    fs::copy(&old, &dest)?;
+                    fs::remove_file(&old)?;
+                }
+                self.lock().execute(
+                    "UPDATE books SET file_path = ?1 WHERE id = ?2",
+                    rusqlite::params![dest.to_string_lossy(), book.id],
+                )?;
+                Ok(dest)
+            })();
+            match moved {
+                Ok(_) => self.prune_empty_dirs(old.parent().map(Path::to_path_buf)),
+                Err(e) => failed.push(format!("{}: {e}", book.title)),
+            }
+        }
+        Ok(failed)
+    }
+
     /// Validate a book is a transferable epub and return its source path.
     /// The platform layer performs the actual copy to the device volume.
     pub fn prepare_transfer(&self, id: i64) -> Result<String, KatalogError> {

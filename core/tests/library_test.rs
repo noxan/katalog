@@ -163,3 +163,34 @@ fn import_never_overwrites_an_existing_file() {
         assert!(Path::new(&b.file_path).exists());
     }
 }
+
+#[test]
+fn move_books_relocates_managed_files_and_leaves_referenced_ones() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("library.db").to_string_lossy().into_owned();
+    let old_dir = tmp.path().join("books");
+    let new_dir = tmp.path().join("elsewhere");
+    let lib = katalog::Library::open(db.clone(), old_dir.to_string_lossy().into_owned()).unwrap();
+
+    let managed = lib.import(fixture(), true, true).unwrap();
+    let external = tmp.path().join("external.epub");
+    std::fs::copy(fixture(), &external).unwrap();
+    let referenced = lib.import(external.to_string_lossy().into_owned(), false, false).unwrap();
+
+    let failed = lib.move_books(new_dir.to_string_lossy().into_owned()).unwrap();
+    assert!(failed.is_empty(), "{failed:?}");
+
+    let moved = lib.get(managed.id).unwrap().unwrap();
+    let rel = Path::new(&managed.file_path).strip_prefix(&old_dir).unwrap();
+    assert_eq!(Path::new(&moved.file_path), new_dir.join(rel), "relative path kept");
+    assert!(Path::new(&moved.file_path).exists());
+    assert!(!Path::new(&managed.file_path).exists(), "old file gone");
+    assert_eq!(std::fs::read_dir(&old_dir).unwrap().count(), 0, "empty folders pruned");
+    assert_eq!(lib.get(referenced.id).unwrap().unwrap().file_path, referenced.file_path);
+    assert!(external.exists(), "referenced file untouched");
+
+    // Reopened on the new folder, the book is managed there: remove deletes it.
+    let lib = katalog::Library::open(db, new_dir.to_string_lossy().into_owned()).unwrap();
+    lib.remove(moved.id).unwrap();
+    assert!(!Path::new(&moved.file_path).exists());
+}
