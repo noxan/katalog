@@ -136,3 +136,19 @@ fn import_in_place_does_not_copy_or_delete_source() {
     lib.remove(book.id).unwrap();
     assert!(Path::new(&external).exists(), "external source preserved on remove");
 }
+
+#[test]
+fn import_never_overwrites_an_existing_file() {
+    for organize in [true, false] {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = tmp.path().join("library.db").to_string_lossy().into_owned();
+        let books = tmp.path().join("books").to_string_lossy().into_owned();
+        let lib = katalog::Library::open(db, books).unwrap();
+
+        let a = lib.import(fixture(), true, organize).unwrap();
+        let b = lib.import(fixture(), true, organize).unwrap();
+        assert_ne!(a.file_path, b.file_path, "organize={organize}");
+        assert!(Path::new(&a.file_path).exists());
+        assert!(Path::new(&b.file_path).exists());
+    }
+}

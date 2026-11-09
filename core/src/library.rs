@@ -467,7 +467,7 @@ impl Library {
                 let ext = src.extension().and_then(|e| e.to_str()).unwrap_or("epub");
                 self.organized_dest(&meta.title, author, ext)
             } else {
-                // ponytail: flat mode keeps the original filename; identical names collide.
+                // Flat mode keeps the original filename; `free_path` resolves collisions.
                 let name = src
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
@@ -475,6 +475,7 @@ impl Library {
                 self.books_dir.join(name)
             };
             fs::create_dir_all(dest.parent().unwrap_or(&self.books_dir))?;
+            let dest = free_path(dest);
             fs::copy(src, &dest)?;
             dest
         } else {
@@ -642,6 +643,19 @@ fn cover_name(id: i64, bytes: &[u8]) -> String {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     bytes.hash(&mut h);
     format!("{id}-{:x}", h.finish())
+}
+
+/// `path` if unused, else `stem (2).ext`, `stem (3).ext`, … so an import never
+/// overwrites an existing file.
+fn free_path(mut path: PathBuf) -> PathBuf {
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+    let ext = path.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+    let mut n = 2;
+    while path.exists() {
+        path.set_file_name(format!("{stem} ({n}){ext}"));
+        n += 1;
+    }
+    path
 }
 
 /// Turn a title/author into a safe single path component.
