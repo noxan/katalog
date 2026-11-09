@@ -14,3 +14,16 @@ fn parses_metadata_and_cover() {
     assert!(e.description.is_some());
     assert!(e.cover.map(|c| !c.is_empty()).unwrap_or(false), "cover extracted");
 }
+
+#[test]
+fn parse_metadata_skips_cover_and_page_count() {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/sample.epub");
+    let full = katalog::epub::parse(&fixture).expect("parse fixture");
+    let meta = katalog::epub::parse_metadata(&fixture).expect("parse metadata");
+
+    assert_eq!(meta.title, full.title);
+    assert_eq!(meta.authors, full.authors);
+    assert_eq!(meta.isbn, full.isbn);
+    assert!(meta.cover.is_none());
+    assert_eq!(meta.page_count, 0);
+}

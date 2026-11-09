@@ -423,7 +423,7 @@ pub fn file_keys(path: String) -> Result<Vec<String>, KatalogError> {
         .unwrap_or_default();
     match ext.as_str() {
         "epub" => {
-            let meta = epub::parse(&p)?;
+            let meta = epub::parse_metadata(&p)?;
             Ok(matching::keys_for(&meta.title, meta.isbn.as_deref()))
         }
         // AZW3/KF8 still carry the MOBI EXTH metadata block. Reading files off a

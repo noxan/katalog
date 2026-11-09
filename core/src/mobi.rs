@@ -56,7 +56,7 @@ struct Source {
 }
 
 fn read_epub(path: &Path) -> Result<Source, String> {
-    let meta = crate::epub::parse(path)?;
+    let meta = crate::epub::parse_metadata(path)?;
     let epub = rbook::Epub::open(path).map_err(|e| format!("open epub: {e}"))?;
 
     // Collect every image once, keyed by filename → 1-based recindex, so the

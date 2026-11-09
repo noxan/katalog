@@ -27,6 +27,16 @@ pub struct ParsedEpub {
 }
 
 pub fn parse(path: &Path) -> Result<ParsedEpub, String> {
+    parse_inner(path, true)
+}
+
+/// Metadata only: skips the cover read and page count, which are the expensive
+/// parts. `cover` is always `None` and `page_count` is always 0.
+pub fn parse_metadata(path: &Path) -> Result<ParsedEpub, String> {
+    parse_inner(path, false)
+}
+
+fn parse_inner(path: &Path, full: bool) -> Result<ParsedEpub, String> {
     let epub = rbook::Epub::open(path).map_err(|e| format!("open epub: {e}"))?;
     let md = epub.metadata();
 
@@ -48,11 +58,14 @@ pub fn parse(path: &Path) -> Result<ParsedEpub, String> {
     // than a uuid when no ISBN is present.
     let isbn = md.identifiers().find_map(|i| isbn_from(i.value()));
 
-    let cover = epub
-        .manifest()
-        .cover_image()
-        .and_then(|entry| entry.read_bytes().ok())
-        .map(|b| b.to_vec());
+    let cover = if full {
+        epub.manifest()
+            .cover_image()
+            .and_then(|entry| entry.read_bytes().ok())
+            .map(|b| b.to_vec())
+    } else {
+        None
+    };
     // EPUB 3 collection metadata is authoritative. A series is a
     // `belongs-to-collection` entry refined as collection-type=series, with its
     // position in group-position. Fall back to Calibre's EPUB 2 convention for
@@ -98,11 +111,14 @@ pub fn parse(path: &Path) -> Result<ParsedEpub, String> {
         // EPUB 2 and 3, unlike EPUB 3 collection refinements.
         series,
         series_index,
-        page_count: epub
-            .toc()
-            .by_kind("page-list")
-            .map(|pages| pages.flatten().count() as i64)
-            .unwrap_or_else(|| -estimated_pages(&epub)),
+        page_count: if full {
+            epub.toc()
+                .by_kind("page-list")
+                .map(|pages| pages.flatten().count() as i64)
+                .unwrap_or_else(|| -estimated_pages(&epub))
+        } else {
+            0
+        },
         cover,
     })
 }
