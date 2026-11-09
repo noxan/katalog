@@ -4,6 +4,6 @@ pub mod matching;
 pub mod mobi;
 pub mod mobi_index;
 
-pub use library::{Book, KatalogError, Library};
+pub use library::{Book, ImportOutcome, KatalogError, Library};
 
 uniffi::setup_scaffolding!();

@@ -33,6 +33,13 @@ private enum Bookmark {
     }
 }
 
+/// What an import could not bring in, plus how many books it did.
+struct ImportReport {
+    struct Failure { let name: String; let reason: String }
+    var imported = 0
+    var failed: [Failure] = []
+}
+
 /// Observable wrapper around the Rust core `Library`, plus persisted settings.
 @MainActor
 final class LibraryStore: ObservableObject {
@@ -125,37 +132,46 @@ final class LibraryStore: ObservableObject {
         books = (try? lib.list()) ?? []
     }
 
-    /// Imports (and restored-book scans) currently running. `books` only catches
-    /// up when a batch finishes, so `importRestoredBooks` must not scan meanwhile:
-    /// it would index files already copied but not yet listed a second time.
-    private var activeImports = 0
+    /// User imports currently running; drives the toolbar spinner. `books` only
+    /// catches up when a batch finishes, so `importRestoredBooks` must not scan
+    /// meanwhile: it would index files already copied but not yet listed.
+    @Published private(set) var activeImports = 0
+    private var restoring = false
 
-    /// Import one file. Parsing + copying is seconds of work per book, so it runs
-    /// off the main thread; the caller decides when to `refresh()`.
+    /// Files the last import(s) could not bring in, shown once as an alert.
+    /// Stays nil when everything imported, so a clean import is silent.
+    @Published var importReport: ImportReport?
+
+    private func report(imported: Int, failed: [ImportReport.Failure]) {
+        guard !failed.isEmpty || importReport != nil else { return }
+        var r = importReport ?? ImportReport()
+        r.imported += imported
+        r.failed += failed
+        importReport = r
+    }
+
+    /// Import files whose duplicate prompt the user already resolved. Parsing +
+    /// copying is seconds of work per book, so it runs off the main thread.
     /// ponytail: `Library` is Sendable (the Rust side is mutex-guarded), so the
     /// detached task can hold it directly.
-    private func importOne(_ url: URL) async throws {
-        let (lib, copy, organize) = (self.lib, copyOnImport, keepOrganized)
-        try await Task.detached(priority: .userInitiated) {
-            let scoped = url.startAccessingSecurityScopedResource()
-            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-            _ = try lib.import(epubPath: url.path, copy: copy, organize: organize)
-        }.value
-    }
-
-    func importBook(_ url: URL) async throws {
-        activeImports += 1
-        defer { activeImports -= 1 }
-        try await importOne(url)
-        refresh()
-    }
-
-    /// Import files whose duplicate prompt the user already resolved.
     func importAll(_ urls: [URL]) async {
         activeImports += 1
         defer { activeImports -= 1 }
-        for url in urls { try? await importOne(url) }
+        let (lib, copy, organize) = (self.lib, copyOnImport, keepOrganized)
+        let failed = await Task.detached(priority: .userInitiated) { () -> [ImportReport.Failure] in
+            urls.compactMap { url in
+                let scoped = url.startAccessingSecurityScopedResource()
+                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                do {
+                    _ = try lib.import(epubPath: url.path, copy: copy, organize: organize)
+                    return nil
+                } catch {
+                    return .init(name: url.lastPathComponent, reason: error.localizedDescription)
+                }
+            }
+        }.value
         refresh()  // one list() for the whole batch, not one per book
+        report(imported: urls.count - failed.count, failed: failed)
     }
 
     /// Flatten a drop/pick selection into epub files, recursively walking every
@@ -197,14 +213,30 @@ final class LibraryStore: ObservableObject {
         activeImports += 1
         defer { activeImports -= 1 }
         let (lib, copy, organize) = (self.lib, copyOnImport, keepOrganized)
-        let hits = await Task.detached(priority: .userInitiated) { () -> [DuplicateHit?] in
+        let outcomes = await Task.detached(priority: .userInitiated) { () -> [ImportOutcome] in
             let scoped = urls.filter { $0.startAccessingSecurityScopedResource() }
             defer { scoped.forEach { $0.stopAccessingSecurityScopedResource() } }
-            return (try? lib.importBatch(epubPaths: urls.map(\.path), copy: copy,
-                                         organize: organize)) ?? []
+            do {
+                return try lib.importBatch(epubPaths: urls.map(\.path), copy: copy, organize: organize)
+            } catch {
+                // The library itself couldn't be read: nothing was imported.
+                return urls.map { _ in .failed(reason: error.localizedDescription) }
+            }
         }.value
         refresh()  // one list() for the whole batch, not one per book
-        return zip(urls, hits).compactMap { url, hit in hit.map { DuplicatePrompt(url: url, hit: $0) } }
+
+        var prompts: [DuplicatePrompt] = []
+        var failed: [ImportReport.Failure] = []
+        var imported = 0
+        for (url, outcome) in zip(urls, outcomes) {
+            switch outcome {
+            case .imported: imported += 1
+            case .duplicate(let hit): prompts.append(DuplicatePrompt(url: url, hit: hit))
+            case .failed(let reason): failed.append(.init(name: url.lastPathComponent, reason: reason))
+            }
+        }
+        report(imported: imported, failed: failed)
+        return prompts
     }
 
     /// True when the book's file lives inside the managed library folder.
@@ -233,9 +265,9 @@ final class LibraryStore: ObservableObject {
     /// inside the managed folder that have no database row and index them in
     /// place. This also recovers files copied into the managed folder manually.
     func importRestoredBooks() async {
-        guard activeImports == 0 else { return }
-        activeImports += 1
-        defer { activeImports -= 1 }
+        guard activeImports == 0, !restoring else { return }
+        restoring = true
+        defer { restoring = false }
         let root = URL(fileURLWithPath: booksDir, isDirectory: true)
         let known = Set(books.map { URL(fileURLWithPath: $0.filePath).standardizedFileURL.path })
         let lib = self.lib

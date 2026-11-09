@@ -89,6 +89,16 @@ pub struct DuplicateHit {
     pub incoming_cover: Option<Vec<u8>>,
 }
 
+/// What happened to one file of an [`Library::import_batch`] call.
+#[derive(Debug, Clone, uniffi::Enum)]
+pub enum ImportOutcome {
+    Imported,
+    /// Matched an existing book; left alone for the caller to resolve.
+    Duplicate { hit: DuplicateHit },
+    /// Unreadable, or it could not be copied or indexed.
+    Failed { reason: String },
+}
+
 #[derive(uniffi::Object)]
 pub struct Library {
     conn: Mutex<Connection>,
@@ -217,9 +227,8 @@ impl Library {
     }
 
     /// Import many epubs in one pass. Each entry of the result lines up with
-    /// `epub_paths`: `None` means the file was imported (or was unreadable and
-    /// skipped), `Some(hit)` means it matched an existing book and was left
-    /// alone for the caller to resolve.
+    /// `epub_paths`. One bad file never abandons the rest of the batch: it is
+    /// reported as `Failed` and the import carries on.
     ///
     /// Doing this per file cost two epub parses (one to check for a duplicate,
     /// one to import) plus a full `list()` scan each time. Here the match keys
@@ -229,7 +238,7 @@ impl Library {
         epub_paths: Vec<String>,
         copy: bool,
         organize: bool,
-    ) -> Result<Vec<Option<DuplicateHit>>, KatalogError> {
+    ) -> Result<Vec<ImportOutcome>, KatalogError> {
         let mut known: Vec<(Vec<String>, Book)> = self
             .list()?
             .into_iter()
@@ -239,27 +248,32 @@ impl Library {
         let mut out = Vec::with_capacity(epub_paths.len());
         for path in epub_paths {
             let src = PathBuf::from(&path);
-            // ponytail: an unreadable file is skipped, not fatal — one bad epub
-            // in a dropped folder shouldn't abandon the rest of the batch.
-            let Ok(meta) = epub::parse(&src) else {
-                out.push(None);
-                continue;
+            let meta = match epub::parse(&src) {
+                Ok(meta) => meta,
+                Err(reason) => {
+                    out.push(ImportOutcome::Failed { reason });
+                    continue;
+                }
             };
             let incoming = matching::keys_for(&meta.title, meta.isbn.as_deref());
             match known.iter().find(|(keys, _)| matching::shares_key(&incoming, keys)) {
-                Some((_, existing)) => out.push(Some(DuplicateHit {
-                    existing: existing.clone(),
-                    incoming_title: meta.title,
-                    incoming_authors: normalize_authors(meta.authors),
-                    incoming_cover: meta.cover,
-                })),
-                None => {
-                    // Track what we just imported so two copies of one book
-                    // inside a single batch still flag as duplicates.
-                    let book = self.index_parsed(meta, &src, copy, organize)?;
-                    known.push((incoming, book));
-                    out.push(None);
-                }
+                Some((_, existing)) => out.push(ImportOutcome::Duplicate {
+                    hit: DuplicateHit {
+                        existing: existing.clone(),
+                        incoming_title: meta.title,
+                        incoming_authors: normalize_authors(meta.authors),
+                        incoming_cover: meta.cover,
+                    },
+                }),
+                // Track what we just imported so two copies of one book
+                // inside a single batch still flag as duplicates.
+                None => match self.index_parsed(meta, &src, copy, organize) {
+                    Ok(book) => {
+                        known.push((incoming, book));
+                        out.push(ImportOutcome::Imported);
+                    }
+                    Err(e) => out.push(ImportOutcome::Failed { reason: e.to_string() }),
+                },
             }
         }
         Ok(out)

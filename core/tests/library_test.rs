@@ -91,12 +91,13 @@ fn import_batch_imports_once_and_flags_duplicates_within_the_batch() {
         .unwrap();
 
     assert_eq!(out.len(), 3);
-    assert!(out[0].is_none(), "first copy imported");
+    use katalog::ImportOutcome::{Duplicate, Failed, Imported};
+    assert!(matches!(out[0], Imported), "first copy imported");
     // The duplicate is caught against the book imported earlier in this same
     // batch, not just against what was already in the library.
-    let hit = out[1].as_ref().expect("second copy flagged as duplicate");
+    let Duplicate { hit } = &out[1] else { panic!("second copy flagged as duplicate") };
     assert_eq!(hit.existing.title, "The Zen of Katalog");
-    assert!(out[2].is_none(), "unreadable file skipped, batch continues");
+    assert!(matches!(&out[2], Failed { reason } if !reason.is_empty()), "unreadable file reported, batch continues");
     assert_eq!(lib.list().unwrap().len(), 1, "only one book indexed");
 }
 

@@ -248,7 +248,7 @@ struct ContentView: View {
             if importAnyway { Task { await store.importAll(urls) } }
         } else {
             let p = prompts.removeFirst()
-            if importAnyway { Task { try? await store.importBook(p.url) } }
+            if importAnyway { Task { await store.importAll([p.url]) } }
         }
     }
 
