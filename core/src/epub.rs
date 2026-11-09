@@ -56,7 +56,14 @@ fn parse_inner(path: &Path, full: bool) -> Result<ParsedEpub, String> {
     // Prefer a real ISBN from any dc:identifier; the package's unique-identifier
     // is usually a uuid, useless for lookup and dedup. Store nothing rather
     // than a uuid when no ISBN is present.
-    let isbn = md.identifiers().find_map(|i| isbn_from(i.value()));
+    // An ISBN outside the package's unique-identifier wins: that is where an
+    // edited ISBN is written, since the unique-identifier itself is never rewritten.
+    let unique_id = epub.package().unique_identifier();
+    let isbn = md
+        .identifiers()
+        .filter(|i| i.id() != Some(unique_id))
+        .chain(md.identifiers())
+        .find_map(|i| isbn_from(i.value()));
 
     let cover = if full {
         epub.manifest()
@@ -195,9 +202,9 @@ fn fallback_title(path: &Path) -> String {
         .to_string()
 }
 
-/// The metadata `write_metadata` writes into an epub. ISBN is omitted because it
-/// often supplies the package `unique-identifier`, so rewriting it risks breaking
-/// that link. Series uses Calibre's widely supported EPUB metadata convention.
+/// The metadata `write_metadata` writes into an epub. The ISBN is written as its
+/// own `dc:identifier`; the package `unique-identifier` entry is never touched.
+/// Series uses Calibre's widely supported EPUB metadata convention.
 /// Optional fields are `None` when cleared.
 pub struct EpubEdit<'a> {
     pub title: &'a str,
@@ -205,6 +212,7 @@ pub struct EpubEdit<'a> {
     pub publisher: Option<&'a str>,
     pub language: Option<&'a str>,
     pub description: Option<&'a str>,
+    pub isbn: Option<&'a str>,
     pub series: Option<&'a str>,
     pub series_index: Option<f64>,
     pub cover: Option<&'a [u8]>,
@@ -233,9 +241,30 @@ pub fn write_metadata(path: &Path, edit: &EpubEdit) -> Result<(), String> {
         }
     }
 
+    // ISBN: drop every ISBN-shaped identifier except the package's
+    // unique-identifier (other parts of the book may reference it), then add the
+    // new one below. A value that isn't ISBN-shaped stays in the library only.
+    // ponytail: an ISBN that is the unique-identifier can't be cleared from the
+    // file (font obfuscation keys off it); parse prefers the added one instead.
+    let unique_id = epub.package().unique_identifier().to_string();
+    let is_unique = |id: Option<&str>| id.is_some_and(|id| id == unique_id);
+    let isbn = edit.isbn.and_then(isbn_from);
+    let unique_has_isbn = epub
+        .metadata()
+        .identifiers()
+        .any(|i| is_unique(i.id()) && isbn_from(i.value()) == isbn && isbn.is_some());
+    epub.metadata_mut().retain(|entry| {
+        entry.property().as_str() != "dc:identifier"
+            || is_unique(entry.id())
+            || isbn_from(entry.value()).is_none()
+    });
+
     // Editor setters append, so clear the field before setting to get replace
     // semantics (see rbook `clear_meta` docs).
     let mut editor = epub.edit().clear_meta("dc:title").title(edit.title);
+    if let (Some(isbn), false) = (&isbn, unique_has_isbn) {
+        editor = editor.identifier(format!("urn:isbn:{isbn}"));
+    }
     editor = editor.clear_meta("dc:creator");
     for author in edit.authors {
         editor = editor.author(author.as_str());

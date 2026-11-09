@@ -397,3 +397,34 @@ fn update_collision_leaves_epub_and_row_untouched() {
     assert_eq!(parsed.title, b.title, "epub keeps original title");
     assert_eq!(lib.get(b.id).unwrap().unwrap().title, b.title);
 }
+
+/// An edited ISBN is written into the epub as its own identifier and wins on
+/// re-parse; replacing it never piles up identifiers, and the package's
+/// unique-identifier (itself an ISBN in the fixture) is never rewritten.
+#[test]
+fn update_writes_isbn_into_epub() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = lib_in(tmp.path());
+    let book = lib.import(fixture_str(), true, true).unwrap();
+    let original = book.isbn.clone().expect("fixture has an ISBN");
+    let parsed_isbn = |b: &Book| katalog::epub::parse(Path::new(&b.file_path)).unwrap().isbn;
+    let isbn_ids = |b: &Book| read_opf_bytes(Path::new(&b.file_path)).matches("urn:isbn:").count();
+    let set = |isbn: Option<&str>| {
+        let mut e = edit_from(&book);
+        e.isbn = isbn.map(str::to_string);
+        lib.update(book.id, e).unwrap()
+    };
+
+    for isbn in ["978-0-00-000001-9", "9780000000002"] {
+        let b = set(Some(isbn));
+        assert_eq!(parsed_isbn(&b), Some(isbn.replace('-', "")));
+        assert_eq!(isbn_ids(&b), 2, "unique-identifier + the edited ISBN");
+    }
+
+    // Back to the unique-identifier's own ISBN, or cleared: no extra identifier.
+    for isbn in [Some(original.as_str()), None] {
+        let b = set(isbn);
+        assert_eq!(isbn_ids(&b), 1, "only the unique-identifier remains");
+        assert_eq!(parsed_isbn(&b), Some(original.clone()));
+    }
+}

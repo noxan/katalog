@@ -323,6 +323,7 @@ impl Library {
                 publisher: nonempty(&edit.publisher),
                 language: nonempty(&edit.language),
                 description: nonempty(&edit.description),
+                isbn: nonempty(&edit.isbn),
                 series: edit.series.as_deref(),
                 series_index: edit.series_index,
                 cover: edit.cover.as_deref(),
