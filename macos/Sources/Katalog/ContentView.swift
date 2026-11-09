@@ -80,6 +80,7 @@ struct ContentView: View {
         } message: {
             Text("The library folder at \(store.openError ?? "") couldn't be opened. The default location is used for now.")
         }
+        .modifier(ImportReportAlert())
         // Array equality short-circuits on identical storage, so an unchanged
         // library costs a pointer compare here, not a re-sort.
         .onChange(of: OrderKey(books: store.books, sort: sortOrder, group: grouping),
@@ -120,9 +121,13 @@ struct ContentView: View {
             ToolbarSpacer(.fixed, placement: .primaryAction)
             ToolbarItemGroup(placement: .primaryAction) {
                 libraryOptions
-                Button { importing = true } label: { Image(systemName: "plus") }
-                    .keyboardShortcut("o", modifiers: .command)
-                    .help("Import epubs or a folder (⌘O)")
+                Button { importing = true } label: {
+                    if store.activeImports > 0 { ProgressView().controlSize(.small) }
+                    else { Image(systemName: "plus") }
+                }
+                .keyboardShortcut("o", modifiers: .command)
+                .disabled(store.activeImports > 0)
+                .help(store.activeImports > 0 ? "Importing…" : "Import epubs or a folder (⌘O)")
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
@@ -341,6 +346,40 @@ struct ContentView: View {
         }
         .padding(.horizontal, 40)
         .frame(maxWidth: .infinity, minHeight: 440)
+    }
+}
+
+/// Alert listing what an import could not bring in. A modifier of its own:
+/// ContentView's body is already at the type-checker's limit.
+private struct ImportReportAlert: ViewModifier {
+    @EnvironmentObject var store: LibraryStore
+
+    func body(content: Content) -> some View {
+        content.alert(title,
+                      isPresented: Binding(get: { store.importReport != nil },
+                                           set: { if !$0 { store.importReport = nil } })) {
+            Button("OK") {}
+        } message: {
+            Text(message)
+        }
+    }
+
+    private var title: String {
+        let n = store.importReport?.failed.count ?? 0
+        return n == 1 ? "1 book couldn't be imported" : "\(n) books couldn't be imported"
+    }
+
+    /// Names and reasons for the first few failures; a dropped folder can hold
+    /// hundreds of bad files and an alert can't scroll.
+    private var message: String {
+        guard let report = store.importReport else { return "" }
+        var lines = report.failed.prefix(5).map { "\($0.name): \($0.reason)" }
+        if report.failed.count > 5 { lines.append("…and \(report.failed.count - 5) more.") }
+        if report.imported > 0 {
+            lines.append(report.imported == 1 ? "1 other book was imported."
+                                              : "\(report.imported) other books were imported.")
+        }
+        return lines.joined(separator: "\n")
     }
 }
 
