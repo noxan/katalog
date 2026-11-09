@@ -121,13 +121,7 @@ struct ContentView: View {
             ToolbarSpacer(.fixed, placement: .primaryAction)
             ToolbarItemGroup(placement: .primaryAction) {
                 libraryOptions
-                Button { importing = true } label: {
-                    if store.activeImports > 0 { ProgressView().controlSize(.small) }
-                    else { Image(systemName: "plus") }
-                }
-                .keyboardShortcut("o", modifiers: .command)
-                .disabled(store.activeImports > 0)
-                .help(store.activeImports > 0 ? "Importing…" : "Import epubs or a folder (⌘O)")
+                importButton
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
@@ -201,6 +195,28 @@ struct ContentView: View {
                 || [book.series, book.publisher, book.isbn].contains {
                     $0?.localizedStandardContains(query) == true
                 }
+        }
+    }
+
+    /// "+" while idle. During an import it becomes a progress ring that
+    /// cancels on click, so the toolbar needs no extra item.
+    @ViewBuilder private var importButton: some View {
+        let (done, total) = store.importProgress
+        if store.activeImports > 0 {
+            Button { store.cancelImports() } label: {
+                if total > 0 {
+                    ProgressView(value: Double(done), total: Double(total))
+                        .progressViewStyle(.circular).controlSize(.small)
+                } else {
+                    ProgressView().controlSize(.small)
+                }
+            }
+            .help(total > 0 ? "Importing \(done) of \(total). Click to cancel."
+                            : "Importing…")
+        } else {
+            Button { importing = true } label: { Image(systemName: "plus") }
+                .keyboardShortcut("o", modifiers: .command)
+                .help("Import epubs or a folder (⌘O)")
         }
     }
 

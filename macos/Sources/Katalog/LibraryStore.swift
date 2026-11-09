@@ -135,8 +135,22 @@ final class LibraryStore: ObservableObject {
     /// User imports currently running; drives the toolbar spinner. `books` only
     /// catches up when a batch finishes, so `importRestoredBooks` must not scan
     /// meanwhile: it would index files already copied but not yet listed.
-    @Published private(set) var activeImports = 0
+    @Published private(set) var activeImports = 0 {
+        didSet { if activeImports == 0 { importProgress = (0, 0); cancelRequested = false } }
+    }
     private var restoring = false
+
+    /// Files finished and files queued across the running batch imports.
+    @Published private(set) var importProgress: (done: Int, total: Int) = (0, 0)
+    private var cancelRequested = false
+
+    /// Stop after the chunk in flight; books already imported stay.
+    func cancelImports() { cancelRequested = true }
+
+    /// ponytail: progress and cancel work per chunk, with no callback from the
+    /// core. Each chunk costs one extra library listing; add a per-file callback
+    /// if 20-book steps ever feel coarse.
+    private static let importChunk = 20
 
     /// Files the last import(s) could not bring in, shown once as an alert.
     /// Stays nil when everything imported, so a clean import is silent.
@@ -213,17 +227,27 @@ final class LibraryStore: ObservableObject {
         activeImports += 1
         defer { activeImports -= 1 }
         let (lib, copy, organize) = (self.lib, copyOnImport, keepOrganized)
-        let outcomes = await Task.detached(priority: .userInitiated) { () -> [ImportOutcome] in
-            let scoped = urls.filter { $0.startAccessingSecurityScopedResource() }
-            defer { scoped.forEach { $0.stopAccessingSecurityScopedResource() } }
-            do {
-                return try lib.importBatch(epubPaths: urls.map(\.path), copy: copy, organize: organize)
-            } catch {
-                // The library itself couldn't be read: nothing was imported.
-                return urls.map { _ in .failed(reason: error.localizedDescription) }
-            }
-        }.value
-        refresh()  // one list() for the whole batch, not one per book
+        importProgress.total += urls.count
+        // Chunks keep duplicate detection intact: earlier chunks are already in
+        // the library when the next one is matched against it.
+        var outcomes: [ImportOutcome] = []
+        var start = 0
+        while start < urls.count, !cancelRequested {
+            let chunk = Array(urls[start..<min(start + Self.importChunk, urls.count)])
+            outcomes += await Task.detached(priority: .userInitiated) { () -> [ImportOutcome] in
+                let scoped = chunk.filter { $0.startAccessingSecurityScopedResource() }
+                defer { scoped.forEach { $0.stopAccessingSecurityScopedResource() } }
+                do {
+                    return try lib.importBatch(epubPaths: chunk.map(\.path), copy: copy, organize: organize)
+                } catch {
+                    // The library itself couldn't be read: nothing was imported.
+                    return chunk.map { _ in .failed(reason: error.localizedDescription) }
+                }
+            }.value
+            start += chunk.count
+            importProgress.done += chunk.count
+            refresh()  // books appear as each chunk lands
+        }
 
         var prompts: [DuplicatePrompt] = []
         var failed: [ImportReport.Failure] = []
