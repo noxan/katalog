@@ -194,21 +194,19 @@ struct ReviewCard: View {
                 if !row.changes.contains(where: { $0.field == "Title" }) {
                     Text(row.book.title).font(.system(size: 12, weight: .medium)).lineLimit(1)
                 }
-                ForEach(row.changes) { change in
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text(change.field)
-                            .font(.system(size: 11)).foregroundStyle(Theme.subtle)
-                            .frame(width: 40, alignment: .leading)
-                        if change.alreadySet {
-                            // An image inside Text takes the text's font, so
-                            // the checkmark matches the line's size and weight.
-                            (Text("\(change.to) · already set ") + Text(Image(systemName: "checkmark")))
-                                .font(.system(size: 12)).foregroundStyle(Theme.subtle)
-                        } else {
-                            (Text(change.from).strikethrough().foregroundStyle(Theme.subtle)
-                             + Text("  →  ").foregroundStyle(Theme.subtle)
-                             + Text(change.to).fontWeight(.medium))
-                                .font(.system(size: 12))
+                // Label, new value, then what it replaces. The new values share
+                // one left edge, so a card reads down a single column.
+                Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 4) {
+                    ForEach(row.changes) { change in
+                        GridRow {
+                            Text(change.field)
+                                .font(.system(size: 11)).foregroundStyle(Theme.subtle)
+                            Text(change.to)
+                                .font(.system(size: 12, weight: change.alreadySet ? .regular : .medium))
+                                .foregroundStyle(change.alreadySet ? Theme.subtle : Theme.text)
+                                .fixedSize(horizontal: false, vertical: true)
+                            note(change)
+                                .font(.system(size: 11)).foregroundStyle(Theme.subtle)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     }
@@ -217,6 +215,16 @@ struct ReviewCard: View {
             Spacer(minLength: 0)
         }
         .padding(.vertical, 8)
+    }
+
+    /// What the new value replaces, or that nothing changes.
+    private func note(_ change: ReviewChange) -> Text {
+        if change.alreadySet {
+            // An image inside Text takes the text's font, so the checkmark
+            // matches the line's size and weight.
+            return Text("already set ") + Text(Image(systemName: "checkmark"))
+        }
+        return Text(change.from == "None" ? "added" : "was \(change.from)")
     }
 
     /// Covers only, for books with nothing to compare: each opens its editor.
