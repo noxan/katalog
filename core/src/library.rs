@@ -205,6 +205,11 @@ impl Library {
         self.get(id)?.ok_or_else(|| KatalogError::Message("book vanished after cache".into()))
     }
 
+    /// Metadata that looks inconsistent across the library, for Review mode.
+    pub fn review_suggestions(&self) -> Result<Vec<crate::review::ReviewSuggestion>, KatalogError> {
+        Ok(crate::review::suggest(&self.list()?))
+    }
+
     /// One-time catch-up for rows imported before the parser read publisher,
     /// series, page count and real ISBNs: re-read each epub and fill columns
     /// that are still empty. Never overwrites a value. Returns rows touched;
