@@ -249,7 +249,27 @@ fn update_reorganizes_on_title_change() {
     );
 }
 
-/// Editing only the description leaves an organized file exactly where it was.
+/// Changing only the case of the title renames the file instead of colliding
+/// with itself on a case-insensitive volume.
+#[test]
+fn update_allows_case_only_title_change() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = lib_in(tmp.path());
+    let book = lib.import(fixture_str(), true, true).unwrap();
+
+    let mut edit = edit_from(&book);
+    edit.title = "The Zen of katalog".into();
+    let updated = lib.update(book.id, edit).unwrap();
+
+    let dir = Path::new(&updated.file_path).parent().unwrap();
+    let names: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(names, ["The Zen of katalog - Ada Lovelace.epub"]);
+}
+
+
 #[test]
 fn update_description_only_does_not_move() {
     let tmp = tempfile::tempdir().unwrap();

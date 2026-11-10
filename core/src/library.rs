@@ -383,7 +383,14 @@ impl Library {
             .reorganized_path(&file_path, &edit)
             .filter(|p| *p != file_path);
         if let Some(new_path) = &new_path {
-            if new_path.exists() {
+            // A case-only change ("Competition" → "competition") resolves to
+            // the book's own file on a case-insensitive volume; that is a
+            // rename, not a collision.
+            let own = matches!(
+                (fs::canonicalize(new_path), fs::canonicalize(&file_path)),
+                (Ok(a), Ok(b)) if a == b
+            );
+            if new_path.exists() && !own {
                 return Err(KatalogError::Message(format!(
                     "a file already exists at {}",
                     new_path.display()
