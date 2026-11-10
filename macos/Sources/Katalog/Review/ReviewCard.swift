@@ -28,16 +28,59 @@ struct ReviewCard: View {
         _keep = State(initialValue: suggestion.options.first ?? "")
     }
 
+    /// Which online match a book uses when its searches disagree; the first
+    /// (found by ISBN, the most reliable) unless chosen otherwise.
+    @State private var matchChoice: [Int64: Int] = [:]
+
     private struct Row: Identifiable {
         let book: Book
         let changes: [ReviewChange]
+        /// Online matches on offer, for a book without title or author.
+        var matches: [LookupCandidate] = []
+        var match: LookupCandidate?
         var id: Int64 { book.id }
     }
 
     /// Books in the group that still exist, with what applying would change.
     private var rows: [Row] {
         suggestion.items.filter { !model.isSkipped($0.bookId, in: suggestion) }.compactMap { item in
-            books[item.bookId].map { Row(book: $0, changes: suggestion.changes(for: item, book: $0, keep: keep)) }
+            guard let book = books[item.bookId] else { return nil }
+            guard suggestion.kind == .missingIdentity else {
+                return Row(book: book, changes: suggestion.changes(for: item, book: book, keep: keep))
+            }
+            // The same rows as every other card, with the values coming from
+            // the online match instead of from the rest of the library.
+            let found = model.candidates(for: book.id, in: suggestion)
+            let index = matchChoice[book.id] ?? 0
+            let match = found.indices.contains(index) ? found[index] : found.first
+            return Row(book: book, changes: match.map { Self.changes(for: book, from: $0) } ?? [],
+                       matches: found, match: match)
+        }
+    }
+
+    private static func changes(for book: Book, from match: LookupCandidate) -> [ReviewChange] {
+        var out: [ReviewChange] = []
+        if let title = match.meta.title, title != book.title {
+            out.append(.init(field: "Title", from: book.title, to: title))
+        }
+        if !match.meta.authors.isEmpty, match.meta.authors != book.authors {
+            out.append(.init(field: "Author", from: book.authors.joined(separator: ", "),
+                             to: match.meta.authorLine))
+        }
+        return out
+    }
+
+    /// Apply the card, or just one book of it.
+    private func apply(_ rows: [Row], only: Int64? = nil) {
+        Task {
+            guard suggestion.kind == .missingIdentity else {
+                await model.apply(suggestion, keep: keep, only: only, store: store)
+                return
+            }
+            let picks = rows.filter { only == nil || $0.id == only }.compactMap { row in
+                row.match.map { (book: row.book, match: $0) }
+            }
+            await model.apply(suggestion, picks: picks, store: store)
         }
     }
 
@@ -60,9 +103,9 @@ struct ReviewCard: View {
                         .font(.system(size: 12)).foregroundStyle(Theme.subtle)
                 }
                 Spacer()
-                actions(changed: changed.count)
+                actions(changed)
             }
-            list(changed, total: rows.count)
+            list(changed, all: rows)
             if let failed = model.failures[suggestion.key] {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Couldn't change \(failed.count) book\(failed.count == 1 ? "" : "s"):")
@@ -90,7 +133,9 @@ struct ReviewCard: View {
     @ViewBuilder private var name: some View {
         let font = Font.system(size: 15, weight: .semibold)
         switch suggestion.kind {
-        case .authorSplit, .missingIdentity, .missingCover:
+        case .missingIdentity, .missingCover:
+            Text("No title or author").font(font)
+        case .authorSplit:
             Text(keep).font(font)  // the new list is fixed
         case .authorSpelling, .seriesName, .seriesInTitle:
             if custom {
@@ -130,11 +175,12 @@ struct ReviewCard: View {
                 ? "Series name in the title · sets the series and shortens the title of \(books(changed))"
                 : "Series name in the title · shortens the title of \(books(changed)); the series is already set"
         case .missingIdentity, .missingCover:
-            return ""  // shown by the lookup cards
+            return "Found on Open Library · sets title and author of \(changed) of \(books(total)) and fills empty fields"
         }
     }
 
-    @ViewBuilder private func actions(changed: Int) -> some View {
+    @ViewBuilder private func actions(_ rows: [Row]) -> some View {
+        let changed = rows.count
         if let (done, total) = model.progress[suggestion.key] {
             ProgressView(value: Double(done), total: Double(max(total, 1)))
                 .progressViewStyle(.circular).controlSize(.small)
@@ -144,9 +190,7 @@ struct ReviewCard: View {
             Button("Skip") { withAnimation { model.skip(suggestion) } }
                 .help("Don't suggest this again")
             let merges = suggestion.kind == .authorSpelling || suggestion.kind == .seriesName
-            Button(merges ? "Merge" : "Apply") {
-                Task { await model.apply(suggestion, keep: keep, store: store) }
-            }
+            Button(merges ? "Merge" : "Apply") { apply(rows) }
             .buttonStyle(.borderedProminent)
             .disabled(changed == 0)
         }
@@ -155,7 +199,8 @@ struct ReviewCard: View {
     // MARK: Books
 
     /// One full-width row per book that changes: field, old value, new value.
-    @ViewBuilder private func list(_ changed: [Row], total: Int) -> some View {
+    @ViewBuilder private func list(_ changed: [Row], all: [Row]) -> some View {
+        let total = all.count
         let shown = expanded ? changed : Array(changed.prefix(4))
         VStack(alignment: .leading, spacing: 0) {
             ForEach(shown) { row in
@@ -169,7 +214,11 @@ struct ReviewCard: View {
         }
         if total > changed.count && suggestion.kind != .seriesInTitle {
             let rest = total - changed.count
-            Text("\(rest) other book\(rest == 1 ? " already uses" : "s already use") this name.")
+            let waiting = all.filter { model.lookups[$0.id] == nil }.count
+            Text(suggestion.kind != .missingIdentity
+                 ? "\(rest) other book\(rest == 1 ? " already uses" : "s already use") this name."
+                 : waiting > 0 ? "Still looking up \(waiting) more."
+                 : "\(rest) other book\(rest == 1 ? " has" : "s have") no match on Open Library.")
                 .font(.system(size: 11)).foregroundStyle(Theme.subtle)
         }
     }
@@ -177,7 +226,8 @@ struct ReviewCard: View {
     private func line(_ row: Row) -> some View {
         HStack(alignment: .top, spacing: 12) {
             Button { onOpen(row.book) } label: {
-                CoverImage(path: row.book.coverPath)
+                // A book without a cover shows the one its match would bring.
+                CoverImage(path: row.book.coverPath ?? row.match?.coverPath)
                     .frame(width: 40, height: 60)
                     .background(Theme.bg)
                     .clipShape(RoundedRectangle(cornerRadius: 4))
@@ -207,12 +257,22 @@ struct ReviewCard: View {
                 }
             }
             Spacer(minLength: 0)
+            if row.matches.count > 1 {
+                // The searches found different books: let this one be switched.
+                Menu(row.match.map { "Matched by \($0.via.joined(separator: " and "))" } ?? "Match") {
+                    ForEach(Array(row.matches.enumerated()), id: \.element.id) { index, option in
+                        Button("\(option.summary) · by \(option.via.joined(separator: " and "))") {
+                            matchChoice[row.book.id] = index
+                        }
+                    }
+                }
+                .fixedSize()
+                .help("The searches disagree. Choose which match to use.")
+            }
             if !grouped && model.progress[suggestion.key] == nil {
                 Button("Skip") { withAnimation { model.skip(row.book.id, in: suggestion) } }
                     .help("Leave this book out of the suggestion")
-                Button("Apply") {
-                    Task { await model.apply(suggestion, keep: keep, only: row.book.id, store: store) }
-                }
+                Button("Apply") { apply([row], only: row.book.id) }
             }
         }
         .controlSize(.small)

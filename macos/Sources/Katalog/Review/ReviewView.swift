@@ -64,9 +64,6 @@ struct ReviewView: View {
                                 .padding(.top, 8)
                             ForEach(group) { suggestion in
                                 switch suggestion.kind {
-                                case .missingIdentity:
-                                    IdentityLookupCard(suggestion: suggestion, books: books, model: model,
-                                                       store: store, onEdit: onEdit)
                                 case .missingCover:
                                     CoverLookupCard(suggestion: suggestion, books: books, model: model,
                                                     store: store, onEdit: onEdit)
