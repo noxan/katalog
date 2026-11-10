@@ -216,3 +216,31 @@ fn import_gives_a_percent_encoded_cover_a_plain_filename() {
     assert!(!cover.read_bytes().unwrap().is_empty());
     assert_eq!(std::fs::read(&src).unwrap(), original, "source untouched");
 }
+
+#[test]
+fn backfill_fills_empty_columns_once_and_keeps_existing_values() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("library.db").to_string_lossy().into_owned();
+    let books = tmp.path().join("books").to_string_lossy().into_owned();
+    let lib = katalog::Library::open(db.clone(), books).unwrap();
+    let book = lib.import(fixture(), true, true).unwrap();
+
+    // Simulate a row from before the parser read these fields.
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    conn.execute_batch(
+        "UPDATE books SET description = NULL, page_count = NULL, publisher = 'Kept',
+            isbn = '9a7e80cf-6878-4bb8-839f-481a4795af71';
+         PRAGMA user_version = 0;",
+    )
+    .unwrap();
+
+    assert_eq!(lib.backfill_from_files().unwrap(), 1);
+    let got = lib.get(book.id).unwrap().unwrap();
+    assert_eq!(got.description, book.description);
+    assert_eq!(got.page_count, book.page_count);
+    assert_ne!(got.page_count, 0);
+    assert_eq!(got.isbn.as_deref(), Some("9781234567897"), "uuid replaced by the file's ISBN");
+    assert_eq!(got.publisher.as_deref(), Some("Kept"), "existing values are never overwritten");
+
+    assert_eq!(lib.backfill_from_files().unwrap(), 0, "runs once");
+}

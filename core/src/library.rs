@@ -205,6 +205,63 @@ impl Library {
         self.get(id)?.ok_or_else(|| KatalogError::Message("book vanished after cache".into()))
     }
 
+    /// One-time catch-up for rows imported before the parser read publisher,
+    /// series, page count and real ISBNs: re-read each epub and fill columns
+    /// that are still empty. Never overwrites a value. Returns rows touched;
+    /// 0 once done. Slow on first run (page counts), so call off the main thread.
+    pub fn backfill_from_files(&self) -> Result<u32, KatalogError> {
+        // ponytail: user_version marks the pass done; bump BACKFILL when the
+        // parser learns a new field and old rows should pick it up.
+        const BACKFILL: i64 = 1;
+        let rows: Vec<(i64, String, Option<String>, i64)> = {
+            let conn = self.lock();
+            let done: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+            if done >= BACKFILL {
+                return Ok(0);
+            }
+            let mut stmt =
+                conn.prepare("SELECT id, file_path, isbn, COALESCE(page_count, 0) FROM books")?;
+            let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+            rows.collect::<Result<_, _>>()?
+        };
+        let (mut touched, mut unreachable) = (0, false);
+        for (id, path, isbn, pages) in rows {
+            let path = Path::new(&path);
+            if !path.exists() {
+                unreachable = true; // unplugged drive: retry on a later launch
+                continue;
+            }
+            // The lock is not held while parsing, so the UI stays responsive.
+            let parsed = if pages == 0 { epub::parse(path) } else { epub::parse_metadata(path) };
+            let Ok(meta) = parsed else { continue };
+            // Only repair a stored non-ISBN (old rows hold the package uuid).
+            // An empty ISBN stays empty: the user may have cleared it.
+            let fixed = match nonempty(&isbn) {
+                Some(old) => epub::isbn_from(old).or(meta.isbn),
+                None => isbn.clone(),
+            };
+            self.lock().execute(
+                "UPDATE books SET
+                    publisher    = COALESCE(NULLIF(publisher, ''), ?1),
+                    description  = COALESCE(NULLIF(description, ''), ?2),
+                    series       = COALESCE(NULLIF(series, ''), ?3),
+                    series_index = CASE WHEN NULLIF(series, '') IS NULL THEN ?4 ELSE series_index END,
+                    page_count   = CASE WHEN COALESCE(page_count, 0) = 0 THEN ?5 ELSE page_count END,
+                    isbn         = CASE WHEN isbn IS ?6 THEN ?7 ELSE isbn END
+                 WHERE id = ?8",
+                rusqlite::params![
+                    meta.publisher, meta.description, meta.series, meta.series_index,
+                    meta.page_count, isbn, fixed, id
+                ],
+            )?;
+            touched += 1;
+        }
+        if !unreachable {
+            self.lock().execute_batch(&format!("PRAGMA user_version = {BACKFILL}"))?;
+        }
+        Ok(touched)
+    }
+
     /// If an epub matches a book already in the library — same ISBN, or same
     /// title (or a shared ISBN) — return the match plus the incoming book's
     /// preview so the UI can compare them. `None` means no duplicate.

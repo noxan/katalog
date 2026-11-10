@@ -184,7 +184,7 @@ fn looks_like_isbn(s: &str) -> bool {
 /// normally write `urn:isbn:9780…`, so matching on the raw string both missed
 /// real ISBNs and made two copies of one book that spelled the identifier
 /// differently fail to dedup. Store the digits — one canonical form.
-fn isbn_from(value: &str) -> Option<String> {
+pub(crate) fn isbn_from(value: &str) -> Option<String> {
     let trimmed = value.trim();
     let lower = trimmed.to_ascii_lowercase();
     let bare = ["urn:isbn:", "isbn:", "isbn "]

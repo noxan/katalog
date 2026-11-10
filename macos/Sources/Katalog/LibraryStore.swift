@@ -132,6 +132,13 @@ final class LibraryStore: ObservableObject {
         keepOrganized = d.object(forKey: "keepOrganized") as? Bool ?? true
         (lib, openError) = Self.open(booksDir: dir)
         refresh()
+        // One-time fill of fields older imports never read from their files.
+        Task { [lib] in
+            let n = await Task.detached(priority: .utility) {
+                (try? lib.backfillFromFiles()) ?? 0
+            }.value
+            if n > 0 { refresh() }
+        }
     }
 
     /// Point the library at another folder; nil means the default location.
