@@ -2,8 +2,13 @@ import Foundation
 
 /// Metadata pulled from an online source, ready to pre-fill the editor.
 /// Every field is optional — the caller fills only what came back.
-struct FetchedMetadata: Identifiable {
+struct FetchedMetadata: Identifiable, Codable {
     let id = UUID()
+    // `id` is per-instance, not part of what is cached.
+    private enum CodingKeys: String, CodingKey {
+        case title, authors, publisher, publishedDate, isbn, description, coverID, workKey
+    }
+
     var title: String?
     var authors: [String]
     var publisher: String?
@@ -56,7 +61,7 @@ enum MetadataFetch {
         comps.queryItems = [
             URLQueryItem(name: "q", value: trimmed),
             URLQueryItem(name: "limit", value: String(limit)),
-            URLQueryItem(name: "fields", value: "title,author_name,first_publish_year,isbn,cover_i,publisher,key"),
+            URLQueryItem(name: "fields", value: "title,author_name,first_publish_year,isbn,cover_i,publisher,key,editions,editions.title,editions.cover_i,editions.publisher"),
         ]
         let (data, resp) = try await URLSession.shared.data(from: comps.url!)
         try check(resp, data)
@@ -113,16 +118,28 @@ private struct Doc: Decodable {
     let cover_i: Int?
     let publisher: [String]?
     let key: String?
+    let editions: Editions?
+
+    struct Editions: Decodable { let docs: [Edition] }
+    struct Edition: Decodable {
+        let title: String?
+        let cover_i: Int?
+        let publisher: [String]?
+    }
 
     var asMetadata: FetchedMetadata {
-        FetchedMetadata(
-            title: title,
+        // A search matches a work, whose title and cover are those of its
+        // first publication ("Chrzest ognia"). The edition that matched the
+        // query is the book actually asked for ("Baptism of Fire").
+        let edition = editions?.docs.first
+        return FetchedMetadata(
+            title: edition?.title ?? title,
             authors: author_name ?? [],
-            publisher: publisher?.first,
+            publisher: edition?.publisher?.first ?? publisher?.first,
             publishedDate: first_publish_year.map(String.init),
             isbn: bestISBN,
             description: nil,   // filled on pick via description(forWork:)
-            coverID: cover_i,
+            coverID: edition?.cover_i ?? cover_i,
             workKey: key
         )
     }

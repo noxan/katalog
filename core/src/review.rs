@@ -20,8 +20,9 @@ pub enum ReviewKind {
     SeriesName,
     /// Series and number stuck in the title ("Hyperion 01 - Hyperion").
     SeriesInTitle,
-    /// No usable title or author.
+    /// Books with no usable title or author, as one group.
     MissingIdentity,
+    /// One book without a cover.
     MissingCover,
 }
 
@@ -346,8 +347,9 @@ fn missing(books: &[Book]) -> Vec<ReviewSuggestion> {
         })
     };
     let identity = group("identity", ReviewKind::MissingIdentity, books.iter().filter(no_identity).collect());
-    let cover = group("cover", ReviewKind::MissingCover, books.iter().filter(no_cover).collect());
-    identity.into_iter().chain(cover).collect()
+    // A cover is a per-book decision, so each coverless book stands alone.
+    let covers = books.iter().filter(no_cover).filter_map(|book| group("cover", ReviewKind::MissingCover, vec![book]));
+    identity.into_iter().chain(covers).collect()
 }
 
 #[cfg(test)]

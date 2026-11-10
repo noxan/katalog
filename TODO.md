@@ -40,8 +40,11 @@ From the November 2026 codebase review. IDs match the review discussion.
 
 ## Review mode
 
-- [ ] Online lookup for the Incomplete cards (Open Library by ISBN, suggest
-  before applying). Today they only open the editor per book.
+- [ ] Online matches take the author name from the Open Library work, which
+  can be in the original script ("村上春樹" for an English Murakami edition).
+- [ ] A coverless book with no cover on Open Library gets no card at all.
+- [ ] Lookups run automatically and send ISBNs or titles to Open Library;
+  there is no setting to turn that off.
 - [ ] Series under unrelated names ("Der Hexer" / "Geralt-Saga") are not
   detected; neither are junk series such as "Novels" or a publisher imprint.
 - [ ] Applying a card to a referenced (not copied) book fails after a relaunch

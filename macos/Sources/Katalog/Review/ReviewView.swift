@@ -63,8 +63,17 @@ struct ReviewView: View {
                                 .textCase(.uppercase)
                                 .padding(.top, 8)
                             ForEach(group) { suggestion in
-                                ReviewCard(suggestion: suggestion, books: books, model: model,
-                                           store: store, onOpen: onOpen, onEdit: onEdit)
+                                switch suggestion.kind {
+                                case .missingIdentity:
+                                    IdentityLookupCard(suggestion: suggestion, books: books, model: model,
+                                                       store: store, onEdit: onEdit)
+                                case .missingCover:
+                                    CoverLookupCard(suggestion: suggestion, books: books, model: model,
+                                                    store: store, onEdit: onEdit)
+                                default:
+                                    ReviewCard(suggestion: suggestion, books: books, model: model,
+                                               store: store, onOpen: onOpen)
+                                }
                             }
                         }
                     }

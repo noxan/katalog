@@ -9,7 +9,6 @@ struct ReviewCard: View {
     @ObservedObject var model: ReviewModel
     let store: LibraryStore
     let onOpen: (Book) -> Void
-    let onEdit: (Book) -> Void
 
     /// The name the group ends up with.
     @State private var keep: String
@@ -18,13 +17,12 @@ struct ReviewCard: View {
     @State private var expanded = false
 
     init(suggestion: ReviewSuggestion, books: [Int64: Book], model: ReviewModel, store: LibraryStore,
-         onOpen: @escaping (Book) -> Void, onEdit: @escaping (Book) -> Void) {
+         onOpen: @escaping (Book) -> Void) {
         self.suggestion = suggestion
         self.books = books
         self.model = model
         self.store = store
         self.onOpen = onOpen
-        self.onEdit = onEdit
         _keep = State(initialValue: suggestion.options.first ?? "")
     }
 
@@ -62,11 +60,7 @@ struct ReviewCard: View {
                 Spacer()
                 actions(changed: changed.count)
             }
-            if suggestion.isMissing {
-                strip(rows)
-            } else {
-                list(changed, total: rows.count)
-            }
+            list(changed, total: rows.count)
             if let failed = model.failures[suggestion.key] {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Couldn't change \(failed.count) book\(failed.count == 1 ? "" : "s"):")
@@ -94,9 +88,8 @@ struct ReviewCard: View {
     @ViewBuilder private var name: some View {
         let font = Font.system(size: 15, weight: .semibold)
         switch suggestion.kind {
-        case .missingIdentity: Text("No title or author").font(font)
-        case .missingCover: Text("No cover").font(font)
-        case .authorSplit: Text(keep).font(font)  // the new list is fixed
+        case .authorSplit, .missingIdentity, .missingCover:
+            Text(keep).font(font)  // the new list is fixed
         case .authorSpelling, .seriesName, .seriesInTitle:
             if custom {
                 TextField("Name", text: $keep)
@@ -135,7 +128,7 @@ struct ReviewCard: View {
                 ? "Series name in the title · sets the series and shortens the title of \(books(changed))"
                 : "Series name in the title · shortens the title of \(books(changed)); the series is already set"
         case .missingIdentity, .missingCover:
-            return "\(books(total)) · click a book to edit it or find its metadata"
+            return ""  // shown by the lookup cards
         }
     }
 
@@ -147,14 +140,12 @@ struct ReviewCard: View {
         } else {
             Button("Skip") { withAnimation { model.skip(suggestion) } }
                 .help("Don't suggest this again")
-            if !suggestion.isMissing {
-                let merges = suggestion.kind == .authorSpelling || suggestion.kind == .seriesName
-                Button(merges ? "Merge" : "Apply") {
-                    Task { await model.apply(suggestion, keep: keep, store: store) }
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(changed == 0)
+            let merges = suggestion.kind == .authorSpelling || suggestion.kind == .seriesName
+            Button(merges ? "Merge" : "Apply") {
+                Task { await model.apply(suggestion, keep: keep, store: store) }
             }
+            .buttonStyle(.borderedProminent)
+            .disabled(changed == 0)
         }
     }
 
@@ -225,29 +216,5 @@ struct ReviewCard: View {
             return Text("already set ") + Text(Image(systemName: "checkmark"))
         }
         return Text(change.from == "None" ? "added" : "was \(change.from)")
-    }
-
-    /// Covers only, for books with nothing to compare: each opens its editor.
-    private func strip(_ rows: [Row]) -> some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            LazyHStack(alignment: .top, spacing: 12) {
-                ForEach(rows) { row in
-                    Button { onEdit(row.book) } label: {
-                        VStack(alignment: .leading, spacing: 3) {
-                            CoverImage(path: row.book.coverPath)
-                                .frame(width: 84, height: 126)
-                                .background(Theme.bg)
-                                .clipShape(RoundedRectangle(cornerRadius: 6))
-                            Text(row.book.title).font(.system(size: 11, weight: .medium)).lineLimit(1)
-                            Text(row.book.authors.joined(separator: ", "))
-                                .font(.system(size: 10)).foregroundStyle(Theme.subtle).lineLimit(1)
-                        }
-                        .frame(width: 96, alignment: .leading)
-                    }
-                    .buttonStyle(.plain)
-                    .help("Edit \(row.book.title)")
-                }
-            }
-        }
     }
 }
