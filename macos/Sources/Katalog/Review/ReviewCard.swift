@@ -200,7 +200,9 @@ struct ReviewCard: View {
                             .font(.system(size: 11)).foregroundStyle(Theme.subtle)
                             .frame(width: 40, alignment: .leading)
                         if change.alreadySet {
-                            Label("\(change.to) · already set", systemImage: "checkmark")
+                            // An image inside Text takes the text's font, so
+                            // the checkmark matches the line's size and weight.
+                            (Text("\(change.to) · already set ") + Text(Image(systemName: "checkmark")))
                                 .font(.system(size: 12)).foregroundStyle(Theme.subtle)
                         } else {
                             (Text(change.from).strikethrough().foregroundStyle(Theme.subtle)
