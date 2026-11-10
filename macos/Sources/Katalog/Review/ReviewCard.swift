@@ -15,6 +15,8 @@ struct ReviewCard: View {
     /// Typing a name that is not among the options.
     @State private var custom = false
     @State private var expanded = false
+    /// Ungrouped, every book gets its own buttons instead of one decision for all.
+    @State private var grouped = true
 
     init(suggestion: ReviewSuggestion, books: [Int64: Book], model: ReviewModel, store: LibraryStore,
          onOpen: @escaping (Book) -> Void) {
@@ -34,7 +36,7 @@ struct ReviewCard: View {
 
     /// Books in the group that still exist, with what applying would change.
     private var rows: [Row] {
-        suggestion.items.compactMap { item in
+        suggestion.items.filter { !model.isSkipped($0.bookId, in: suggestion) }.compactMap { item in
             books[item.bookId].map { Row(book: $0, changes: suggestion.changes(for: item, book: $0, keep: keep)) }
         }
     }
@@ -138,6 +140,7 @@ struct ReviewCard: View {
                 .progressViewStyle(.circular).controlSize(.small)
                 .help("Changing book \(done + 1) of \(total)")
         } else {
+            if changed > 1 { GroupToggle(grouped: $grouped) }
             Button("Skip") { withAnimation { model.skip(suggestion) } }
                 .help("Don't suggest this again")
             let merges = suggestion.kind == .authorSpelling || suggestion.kind == .seriesName
@@ -204,7 +207,15 @@ struct ReviewCard: View {
                 }
             }
             Spacer(minLength: 0)
+            if !grouped && model.progress[suggestion.key] == nil {
+                Button("Skip") { withAnimation { model.skip(row.book.id, in: suggestion) } }
+                    .help("Leave this book out of the suggestion")
+                Button("Apply") {
+                    Task { await model.apply(suggestion, keep: keep, only: row.book.id, store: store) }
+                }
+            }
         }
+        .controlSize(.small)
         .padding(.vertical, 8)
     }
 
@@ -216,5 +227,18 @@ struct ReviewCard: View {
             return Text("already set ") + Text(Image(systemName: "checkmark"))
         }
         return Text(change.from == "None" ? "added" : "was \(change.from)")
+    }
+}
+
+/// Switches a card between one decision for the group and one per book.
+struct GroupToggle: View {
+    @Binding var grouped: Bool
+
+    var body: some View {
+        Button { withAnimation { grouped.toggle() } } label: {
+            Image(systemName: grouped ? "rectangle.expand.vertical" : "rectangle.compress.vertical")
+        }
+        .buttonStyle(.borderless)
+        .help(grouped ? "Ungroup: decide book by book" : "Group: decide for all books at once")
     }
 }

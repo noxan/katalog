@@ -14,6 +14,8 @@ struct IdentityLookupCard: View {
     /// default: the match when there is exactly one, none when they differ.
     @State private var choice: [Int64: Int] = [:]
     @State private var expanded = false
+    /// Ungrouped, every book gets its own buttons instead of one decision for all.
+    @State private var grouped = true
 
     private func chosen(_ book: Book) -> Int {
         let count = model.candidates(for: book.id, in: suggestion).count
@@ -21,7 +23,8 @@ struct IdentityLookupCard: View {
     }
 
     var body: some View {
-        let rows = suggestion.items.compactMap { books[$0.bookId] }
+        let rows = suggestion.items.filter { !model.isSkipped($0.bookId, in: suggestion) }
+            .compactMap { books[$0.bookId] }
         let picks = rows.compactMap { book -> (book: Book, match: LookupCandidate)? in
             let found = model.candidates(for: book.id, in: suggestion)
             let index = chosen(book)
@@ -37,6 +40,7 @@ struct IdentityLookupCard: View {
                         .font(.system(size: 12)).foregroundStyle(Theme.subtle)
                 }
                 Spacer()
+                if rows.count > 1 { GroupToggle(grouped: $grouped) }
                 LookupActions(suggestion: suggestion, model: model, label: "Apply \(picks.count)",
                               enabled: !picks.isEmpty) {
                     await model.apply(suggestion, picks: picks, store: store)
@@ -96,7 +100,17 @@ struct IdentityLookupCard: View {
                 }
             }
             Spacer(minLength: 0)
+            if !grouped && model.progress[suggestion.key] == nil {
+                let index = chosen(book)
+                Button("Skip") { withAnimation { model.skip(book.id, in: suggestion) } }
+                    .help("Leave this book out of the suggestion")
+                Button("Apply") {
+                    Task { await model.apply(suggestion, picks: [(book, found[index])], store: store) }
+                }
+                .disabled(!found.indices.contains(index))
+            }
         }
+        .controlSize(.small)
         .padding(.vertical, 8)
     }
 

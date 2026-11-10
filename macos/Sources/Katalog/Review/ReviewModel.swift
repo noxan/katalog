@@ -33,6 +33,7 @@ final class ReviewModel: ObservableObject {
     var open: [ReviewSuggestion] {
         suggestions.filter { suggestion in
             !skipped.contains(suggestion.key)
+                && !suggestion.items.allSatisfy { isSkipped($0.bookId, in: suggestion) }
                 && (suggestion.kind != .missingCover
                     || suggestion.items.contains { !candidates(for: $0.bookId, in: suggestion).isEmpty })
         }
@@ -77,6 +78,14 @@ final class ReviewModel: ObservableObject {
     private static let settle = Animation.easeInOut(duration: 0.25)
 
     func skip(_ suggestion: ReviewSuggestion) { skipped.insert(suggestion.key) }
+
+    /// Skipping one book of a group leaves the rest of the group on offer.
+    func skip(_ bookID: Int64, in suggestion: ReviewSuggestion) {
+        skipped.insert("\(suggestion.key)#\(bookID)")
+    }
+    func isSkipped(_ bookID: Int64, in suggestion: ReviewSuggestion) -> Bool {
+        skipped.contains("\(suggestion.key)#\(bookID)")
+    }
     func restoreSkipped() { skipped = [] }
 
     /// Write the card's edits one book at a time. A book that fails is reported
@@ -84,10 +93,13 @@ final class ReviewModel: ObservableObject {
     /// The library and the suggestions are republished once, together, after
     /// the last book: redrawing per book made the card shrink row by row and
     /// then blink out.
-    func apply(_ suggestion: ReviewSuggestion, keep: String, store: LibraryStore) async {
+    /// `only` limits it to one book of the group.
+    func apply(_ suggestion: ReviewSuggestion, keep: String, only: Int64? = nil,
+               store: LibraryStore) async {
         let books = Dictionary(uniqueKeysWithValues: store.books.map { ($0.id, $0) })
         let edits = suggestion.items.compactMap { item -> (Book, BookEdit)? in
-            guard let book = books[item.bookId],
+            guard only == nil || only == item.bookId, !isSkipped(item.bookId, in: suggestion),
+                  let book = books[item.bookId],
                   let edit = suggestion.edit(for: item, book: book, keep: keep) else { return nil }
             return (book, edit)
         }
