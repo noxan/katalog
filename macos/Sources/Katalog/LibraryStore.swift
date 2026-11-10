@@ -358,12 +358,14 @@ final class LibraryStore: ObservableObject {
 
     /// Apply edited metadata (index + epub file + optional cover). Throws the
     /// core's error so the caller can show why it failed.
-    func update(_ book: Book, _ edit: BookEdit) async throws -> Book {
+    /// A caller saving several books passes `refresh: false` and calls
+    /// `refresh()` once at the end, so the library redraws once, not per book.
+    func update(_ book: Book, _ edit: BookEdit, refresh: Bool = true) async throws -> Book {
         let lib = self.lib
         let updated = try await Task.detached(priority: .userInitiated) {
             try lib.update(id: book.id, edit: edit)
         }.value
-        refresh()
+        if refresh { self.refresh() }
         return updated
     }
 
