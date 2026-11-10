@@ -38,6 +38,16 @@ From the November 2026 codebase review. IDs match the review discussion.
 - [ ] Books left in a former library folder are no longer organized or trashed
   by Katalog; there is no way to move them later.
 
+## Review mode
+
+- [ ] Online lookup for the Incomplete cards (Open Library by ISBN, suggest
+  before applying). Today they only open the editor per book.
+- [ ] Series under unrelated names ("Der Hexer" / "Geralt-Saga") are not
+  detected; neither are junk series such as "Novels" or a publisher imprint.
+- [ ] Applying a card to a referenced (not copied) book fails after a relaunch
+  under the sandbox, same cause as U6. The card lists the books it could not change.
+- [ ] Exercise "Other…" and the failure list in the UI; only merging was run by hand.
+
 # MOBI converter gaps
 
 Goal: Kindle-compatible output with equivalent reading/navigation behavior to

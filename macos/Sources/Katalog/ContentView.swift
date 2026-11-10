@@ -33,6 +33,9 @@ struct ContentView: View {
     @State private var prompts: [DuplicatePrompt] = []
     @State private var pendingRemoval: Book?
     @State private var searchText = ""
+    // Review mode swaps the grid for suggestions about the library's metadata.
+    @State private var reviewing = false
+    @StateObject private var review = ReviewModel()
     @AppStorage("gridStyle") private var gridStyle: GridStyle = .compact
     @AppStorage("sortOrder") private var sortOrder: SortOrder = .dateAdded
     @AppStorage("grouping") private var grouping: Grouping = .series
@@ -46,7 +49,10 @@ struct ContentView: View {
 
     var body: some View {
         Group {
-            if store.books.isEmpty {
+            if reviewing {
+                ReviewView(model: review, store: store,
+                           onOpen: { sheet = .detail($0) }, onEdit: { sheet = .edit($0) })
+            } else if store.books.isEmpty {
                 // Keep the welcome view outside ScrollView: a scroll view gives
                 // its content no finite height, so vertical spacers collapse and
                 // make the artwork appear too high instead of truly centered.
@@ -97,7 +103,7 @@ struct ContentView: View {
         .onOpenURL { url in
             Task { prompts += await store.importBatch(store.epubURLs(from: [url])) }
         }
-        .navigationTitle("Katalog")
+        .navigationTitle(reviewing ? "Review" : "Katalog")
         // Book commands are disabled while no detail/editor is active. This is
         // important for text fields: otherwise ⌘Delete is stolen from Search.
         .focusedValue(\.currentBook, currentBook)
@@ -120,6 +126,7 @@ struct ContentView: View {
             // otherwise coalesced into one Liquid Glass toolbar group.
             ToolbarSpacer(.fixed, placement: .primaryAction)
             ToolbarItemGroup(placement: .primaryAction) {
+                ReviewToggle(model: review, store: store, isOn: $reviewing)
                 libraryOptions
                 importButton
             }

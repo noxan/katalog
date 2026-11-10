@@ -1,0 +1,76 @@
+import SwiftUI
+import KatalogCore
+
+/// Toolbar switch between the library and Review mode. A dot marks open
+/// suggestions, so the plain grid needs no other hint. It also keeps the
+/// suggestions current, since it is on screen in both modes.
+struct ReviewToggle: View {
+    @ObservedObject var model: ReviewModel
+    @ObservedObject var store: LibraryStore
+    @Binding var isOn: Bool
+
+    var body: some View {
+        let open = model.open.count
+        Toggle(isOn: $isOn.animation()) {
+            Image(systemName: "checklist")
+                .overlay(alignment: .topTrailing) {
+                    if open > 0 && !isOn {
+                        Circle().fill(Theme.accent).frame(width: 6, height: 6).offset(x: 3, y: -3)
+                    }
+                }
+        }
+        .help(open > 0 ? "Review \(open) suggestion\(open == 1 ? "" : "s")" : "Review library")
+        .task(id: store.books) { await model.refresh(from: store) }
+    }
+}
+
+/// The library regrouped by what could be fixed. One card is one decision.
+struct ReviewView: View {
+    @ObservedObject var model: ReviewModel
+    @ObservedObject var store: LibraryStore
+    /// Open a book's detail sheet / its metadata editor.
+    let onOpen: (Book) -> Void
+    let onEdit: (Book) -> Void
+
+    private static let sections: [(title: String, kinds: [ReviewKind])] = [
+        ("Authors", [.authorSpelling, .authorSplit]),
+        ("Series", [.seriesName, .seriesInTitle]),
+        ("Incomplete", [.missingIdentity, .missingCover]),
+    ]
+
+    var body: some View {
+        let open = model.open
+        if open.isEmpty {
+            ContentUnavailableView {
+                Label("All Caught Up", systemImage: "checkmark.circle")
+            } description: {
+                Text("Nothing in your library needs review.")
+            } actions: {
+                if !model.skipped.isEmpty {
+                    Button("Show Skipped") { withAnimation { model.restoreSkipped() } }
+                }
+            }
+        } else {
+            let books = Dictionary(uniqueKeysWithValues: store.books.map { ($0.id, $0) })
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 12) {
+                    ForEach(Self.sections, id: \.title) { section in
+                        let group = open.filter { section.kinds.contains($0.kind) }
+                        if !group.isEmpty {
+                            Text("\(section.title)  \(group.count)")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(Theme.subtle)
+                                .textCase(.uppercase)
+                                .padding(.top, 8)
+                            ForEach(group) { suggestion in
+                                ReviewCard(suggestion: suggestion, books: books, model: model,
+                                           store: store, onOpen: onOpen, onEdit: onEdit)
+                            }
+                        }
+                    }
+                }
+                .padding(Theme.spacing)
+            }
+        }
+    }
+}
