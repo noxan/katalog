@@ -5,6 +5,8 @@ struct ReviewChange: Identifiable {
     let field: String
     let from: String
     let to: String
+    /// Shown for context only: the book already has this value.
+    var alreadySet = false
     var id: String { field }
 }
 
@@ -66,7 +68,13 @@ extension ReviewSuggestion {
         }
         let old = Self.seriesLabel(book.series, book.seriesIndex)
         let new = Self.seriesLabel(edit.series, edit.seriesIndex)
-        if old != new { out.append(.init(field: "Series", from: old, to: new)) }
+        if old != new {
+            out.append(.init(field: "Series", from: old, to: new))
+        } else if kind == .seriesInTitle {
+            // Say so when the series is already recorded: that is what makes
+            // dropping it from the title safe.
+            out.append(.init(field: "Series", from: old, to: new, alreadySet: true))
+        }
         return out
     }
 

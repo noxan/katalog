@@ -55,7 +55,8 @@ struct ReviewCard: View {
                             .foregroundStyle(Theme.accent)
                     }
                     name
-                    Text(subtitle(changed: changed.count, total: rows.count))
+                    Text(subtitle(changed: changed.count, total: rows.count,
+                                  setsSeries: changed.contains { $0.changes.contains { $0.field == "Series" && !$0.alreadySet } }))
                         .font(.system(size: 12)).foregroundStyle(Theme.subtle)
                 }
                 Spacer()
@@ -119,7 +120,7 @@ struct ReviewCard: View {
         }
     }
 
-    private func subtitle(changed: Int, total: Int) -> String {
+    private func subtitle(changed: Int, total: Int, setsSeries: Bool) -> String {
         func books(_ n: Int) -> String { "\(n) book\(n == 1 ? "" : "s")" }
         switch suggestion.kind {
         case .authorSpelling:
@@ -130,7 +131,9 @@ struct ReviewCard: View {
         case .seriesName:
             return "\(suggestion.options.count) names · changes the series of \(changed) of \(books(total))"
         case .seriesInTitle:
-            return "Series name in the title · sets the series and shortens the title of \(books(changed))"
+            return setsSeries
+                ? "Series name in the title · sets the series and shortens the title of \(books(changed))"
+                : "Series name in the title · shortens the title of \(books(changed)); the series is already set"
         case .missingIdentity, .missingCover:
             return "\(books(total)) · click a book to edit it or find its metadata"
         }
@@ -196,11 +199,16 @@ struct ReviewCard: View {
                         Text(change.field)
                             .font(.system(size: 11)).foregroundStyle(Theme.subtle)
                             .frame(width: 40, alignment: .leading)
-                        (Text(change.from).strikethrough().foregroundStyle(Theme.subtle)
-                         + Text("  →  ").foregroundStyle(Theme.subtle)
-                         + Text(change.to).fontWeight(.medium))
-                            .font(.system(size: 12))
-                            .fixedSize(horizontal: false, vertical: true)
+                        if change.alreadySet {
+                            Label("\(change.to) · already set", systemImage: "checkmark")
+                                .font(.system(size: 12)).foregroundStyle(Theme.subtle)
+                        } else {
+                            (Text(change.from).strikethrough().foregroundStyle(Theme.subtle)
+                             + Text("  →  ").foregroundStyle(Theme.subtle)
+                             + Text(change.to).fontWeight(.medium))
+                                .font(.system(size: 12))
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                     }
                 }
             }
