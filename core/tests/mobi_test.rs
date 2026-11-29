@@ -119,7 +119,7 @@ fn same_named_chapters_in_different_folders_link_correctly() {
 
 /// Build an EPUB whose spine is `intro` (OEBPS/Text/intro.xhtml, containing
 /// `intro_body`) then `two` (at `two_path` under OEBPS), plus a PNG at
-/// `png_path` under OEBPS; return the MOBI text record and image count.
+/// `png_path` under OEBPS; return the MOBI text record.
 fn path_epub_text(intro_body: &str, two_path: &str, png_path: &str) -> String {
     use std::io::Write;
     let tmp = tempfile::tempdir().unwrap();
