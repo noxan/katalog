@@ -325,36 +325,36 @@ struct DetailView: View {
     }
 
     private var closeButton: some View {
-        Button { onClose() } label: {
-            Image(systemName: "xmark").font(.system(size: 12, weight: .bold))
-                .frame(width: 30, height: 30)
-                .background(.white.opacity(0.15), in: Circle())
-        }
-        .buttonStyle(.plain)
-        .foregroundStyle(.white.opacity(0.9))
-        .keyboardShortcut(.cancelAction)
-        .padding(16)
+        Button { onClose() } label: { chromeIcon("xmark") }
+            .buttonStyle(.glass)
+            .buttonBorderShape(.circle)
+            .keyboardShortcut(.cancelAction)
+            .help("Close")
+            .padding(16)
+            .environment(\.colorScheme, .dark)   // sits on the hero; keep the glass symbols light
     }
 
     private var chrome: some View {
-        HStack(spacing: 0) {
-            Button { edit() } label: {
-                Image(systemName: "pencil").frame(width: 36, height: 30)
+        GlassEffectContainer(spacing: 8) {
+            HStack(spacing: 8) {
+                Button { edit() } label: { chromeIcon("pencil") }
+                    .buttonStyle(.glass)
+                    .buttonBorderShape(.circle)
+                    .help("Edit metadata")
+                Menu { menuItems } label: { chromeIcon("ellipsis") }
+                    .menuStyle(.button)
+                    .menuIndicator(.hidden)
+                    .buttonStyle(.glass)
+                    .buttonBorderShape(.circle)
+                    .fixedSize()
             }
-            .buttonStyle(.plain)
-            Menu {
-                menuItems
-            } label: {
-                Image(systemName: "ellipsis").frame(width: 36, height: 30)
-            }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
         }
-        .font(.system(size: 13, weight: .semibold))
-        .foregroundStyle(.white.opacity(0.9))
-        .background(.white.opacity(0.15), in: Capsule())
         .padding(16)
+        .environment(\.colorScheme, .dark)
+    }
+
+    private func chromeIcon(_ name: String) -> some View {
+        Image(systemName: name).font(.system(size: 13, weight: .semibold)).frame(width: 20, height: 20)
     }
 
     @ViewBuilder private var menuItems: some View {
