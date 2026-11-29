@@ -202,6 +202,18 @@ impl Library {
     pub fn import(&self, epub_path: String, copy: bool, organize: bool) -> Result<Book, KatalogError> {
         // Held across the parse too: simplest, and an import is one logical write.
         let _w = self.write_lock();
+        // An in-place file may already be indexed (the app's restored-files scan
+        // can race a rename); never index one file twice.
+        if !copy {
+            use rusqlite::OptionalExtension;
+            let existing: Option<i64> = self
+                .lock()
+                .query_row("SELECT id FROM books WHERE file_path = ?1", [&epub_path], |r| r.get(0))
+                .optional()?;
+            if let Some(book) = existing.map(|id| self.get(id)).transpose()?.flatten() {
+                return Ok(book);
+            }
+        }
         let src = PathBuf::from(&epub_path);
         let meta = epub::parse(&src)?;
         self.index_parsed(meta, &src, copy, organize)
