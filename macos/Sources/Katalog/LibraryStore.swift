@@ -342,8 +342,12 @@ final class LibraryStore: ObservableObject {
            (try? FileManager.default.trashItem(at: url, resultingItemURL: nil)) == nil {
             return // Never drop the index when moving the file failed.
         }
-        try? lib.remove(id: book.id)
-        refresh()
+        // Off main: the core's write lock may be held by an import in progress.
+        let lib = self.lib
+        Task {
+            await Task.detached(priority: .userInitiated) { try? lib.remove(id: book.id) }.value
+            refresh()
+        }
     }
 
     /// Finder does not publish a dedicated "Put Back" notification. When the
