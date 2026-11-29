@@ -297,7 +297,7 @@ struct EditView: View {
             title: title.trimmingCharacters(in: .whitespaces),
             authors: parsedAuthors,
             series: emptyToNil(series),
-            seriesIndex: Double(seriesIndex.trimmingCharacters(in: .whitespaces)).flatMap { $0.isFinite ? $0 : nil },
+            seriesIndex: Double(seriesIndex.trimmingCharacters(in: .whitespaces)).flatMap { (0...100_000).contains($0) ? $0 : nil },
             publisher: emptyToNil(publisher),
             isbn: emptyToNil(isbn),
             language: emptyToNil(language),
