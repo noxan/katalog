@@ -364,8 +364,15 @@ impl Library {
 
         if let Some(b) = book {
             let fp = PathBuf::from(&b.file_path);
+            // A book imported into the freed path since the caller trashed the
+            // file owns it now.
+            let reused: bool = self.lock().query_row(
+                "SELECT EXISTS(SELECT 1 FROM books WHERE file_path = ?1 AND id <> ?2)",
+                rusqlite::params![b.file_path, id],
+                |r| r.get(0),
+            )?;
             // Never delete outside the library (in-place imports live elsewhere).
-            if fp.starts_with(&self.books_dir) {
+            if fp.starts_with(&self.books_dir) && !reused {
                 let _ = fs::remove_file(&fp);
                 self.prune_empty_dirs(fp.parent().map(Path::to_path_buf));
             }

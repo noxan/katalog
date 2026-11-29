@@ -296,3 +296,22 @@ fn move_books_failure_moves_the_file_back() {
     assert!(Path::new(&row.file_path).exists(), "file back at the row's path");
     assert!(!new_dir.join(Path::new(&book.file_path).strip_prefix(&old_dir).unwrap()).exists());
 }
+
+#[test]
+fn remove_keeps_a_file_another_row_now_references() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("library.db");
+    let books = tmp.path().join("books").to_string_lossy().into_owned();
+    let lib = katalog::Library::open(db.to_string_lossy().into_owned(), books).unwrap();
+
+    let a = lib.import(fixture(), true, true).unwrap();
+    let b = lib.import(fixture(), true, true).unwrap();
+    // B was indexed at A's path after A's file was trashed.
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    conn.execute("UPDATE books SET file_path = ?1 WHERE id = ?2", rusqlite::params![a.file_path, b.id])
+        .unwrap();
+
+    lib.remove(a.id).unwrap();
+    assert!(Path::new(&a.file_path).exists(), "B's file survives A's removal");
+    assert!(lib.get(b.id).unwrap().is_some());
+}
