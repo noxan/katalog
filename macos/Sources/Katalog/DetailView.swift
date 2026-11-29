@@ -27,7 +27,8 @@ struct DetailView: View {
     @State private var expanded = false   // description shown in full
     @FocusState private var focus: BookDraft.Field?
     @State private var showingSearch = false
-    @State private var slideEdge: Edge = .trailing   // side the next card slides in from
+    @State private var slideX: CGFloat = 0        // page offset while switching books
+    @State private var slideOpacity: Double = 1
     @State private var showingProposal = false
     @State private var confirmingDiscard = false
     @State private var closeAfterDiscard = false
@@ -69,8 +70,9 @@ struct DetailView: View {
                                 .opacity(swipedAway ? 0 : 1)
                             navButton(1).frame(width: Self.gutter)
                         }
-                        .id(book.id)
-                        .transition(reduceMotion ? .opacity : .push(from: slideEdge))
+                        .id(book.id)   // fresh page (scroll at top); swapped without animation, see show(_:)
+                        .offset(x: slideX)
+                        .opacity(slideOpacity)
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -134,6 +136,7 @@ struct DetailView: View {
     }
 
     private static let gutter: CGFloat = 72
+    private static let slideDistance: CGFloat = 220   // how far a page travels while switching books
     private static let swipeAwayDistance: CGFloat = 110   // overscroll past the bottom that closes the card
     private static let peekGap: CGFloat = 40   // between the card and a peeking neighbor; the chevron sits in it
 
@@ -587,13 +590,19 @@ struct DetailView: View {
 
     private func show(_ next: Book) {
         let forward = (index ?? 0) < (ordered.firstIndex { $0.id == next.id } ?? 0)
-        slideEdge = forward ? .trailing : .leading
-        // The transition edge must be rendered before the swap, so change the book on the next turn.
-        DispatchQueue.main.async {
-            withAnimation(reduceMotion ? .easeInOut(duration: 0.2) : .smooth(duration: 0.35)) {
+        // Explicit out → swap → in rather than an insertion/removal transition: SwiftUI left the
+        // removed page stuck half-faded over the grid. One page exists at a time, so nothing lingers.
+        let distance: CGFloat = reduceMotion ? 0 : (forward ? -1 : 1) * Self.slideDistance
+        withAnimation(.easeIn(duration: 0.15)) {
+            slideX = distance; slideOpacity = 0
+        } completion: {
+            var swap = Transaction(); swap.disablesAnimations = true
+            withTransaction(swap) {
                 book = next
                 if draft != nil { draft = BookDraft(book: next, library: store.books) }
+                slideX = -distance
             }
+            withAnimation(.smooth(duration: 0.3)) { slideX = 0; slideOpacity = 1 }
         }
     }
 
