@@ -606,7 +606,9 @@ struct DetailView: View {
                         style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
                 .frame(width: 14, height: 44)
                 .scaleEffect(x: delta < 0 ? -1 : 1)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                // Centered in the 16pt gap between this card and the peeking neighbor.
+                .padding(delta < 0 ? .trailing : .leading, 1)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: delta < 0 ? .trailing : .leading)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -617,17 +619,12 @@ struct DetailView: View {
         .animation(.easeOut(duration: 0.15), value: hoverSide)
     }
 
-    /// The neighbor's card peeking in beside this one while its gutter is hovered: its own hero
-    /// color over the dark lower section, same size and radius, 16pt away.
+    /// The neighbor's card peeking in beside this one while its gutter is hovered: a static copy of
+    /// its hero and description head, same size and radius, 16pt away.
     @ViewBuilder private func peek(_ delta: Int, _ size: CGSize) -> some View {
         if let n = neighbor(delta) {
             let shown = hoverSide == delta || (delta == 1 && Self.debugPeekNext)
-            VStack(spacing: 0) {
-                let tint = neighborTints[n.id] ?? Self.neutralHero
-                LinearGradient(colors: [tint.mix(with: .white, by: 0.12), tint], startPoint: .top, endPoint: .bottom)
-                    .frame(height: heroHeight)
-                Theme.bg
-            }
+            PeekCard(book: n, tint: neighborTints[n.id] ?? Self.neutralHero)
             .frame(width: size.width, height: size.height)
             .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
             .shadow(color: .black.opacity(0.35), radius: 30, y: 10)
@@ -819,5 +816,56 @@ private struct ChevronShape: Shape {
         p.addLine(to: CGPoint(x: r.maxX, y: r.midY))
         p.addLine(to: CGPoint(x: r.minX, y: r.maxY))
         return p
+    }
+}
+
+/// Static, read-only look of a book's card, for the neighbor peek.
+/// ponytail: duplicates the main card's read-mode layout instead of sharing it; that layout is
+/// entangled with edit-mode state and callbacks, and the peek never needs them.
+private struct PeekCard: View {
+    let book: Book
+    let tint: Color
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(alignment: .top, spacing: 32) {
+                CoverImage(path: book.coverPath, title: book.title,
+                           authors: book.authors.joined(separator: ", "), maxPixel: 600)
+                    .frame(width: 200, height: 300)
+                    .background(Theme.surface)
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                    .shadow(color: .black.opacity(0.45), radius: 24, y: 14)
+                VStack(alignment: .leading, spacing: 8) {
+                    if let series = book.series, !series.isEmpty {
+                        let pos = book.seriesIndex.map { " #\(BookDraft.formatIndex($0))" } ?? ""
+                        Text("\(series.uppercased())\(pos) ›")
+                            .font(.caption.weight(.semibold)).tracking(1).foregroundStyle(.white.opacity(0.6))
+                    }
+                    Text(book.title)
+                        .font(.system(size: 30, weight: .bold, design: .serif))
+                        .foregroundStyle(.white)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text(book.authors.joined(separator: ", ") + " ›")
+                        .font(.title3).foregroundStyle(.white.opacity(0.85))
+                    Text(DetailView.heroFacts(book).joined(separator: " · "))
+                        .font(.subheadline).foregroundStyle(.white.opacity(0.65))
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.horizontal, 64).padding(.vertical, 40)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(LinearGradient(colors: [tint.mix(with: .white, by: 0.12), tint],
+                                       startPoint: .top, endPoint: .bottom))
+            .environment(\.colorScheme, .dark)
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Description").font(.system(size: 20, weight: .semibold, design: .serif))
+                if let desc = book.description, !desc.isEmpty {
+                    Text(renderedDescription(desc)).font(.body).lineSpacing(3).lineLimit(6)
+                }
+            }
+            .padding(32)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .background(Theme.bg)
+        }
     }
 }
