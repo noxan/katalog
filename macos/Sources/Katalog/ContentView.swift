@@ -71,8 +71,11 @@ struct ContentView: View {
     var body: some View {
         ZStack {
             mainContent
-                .blur(radius: detail == nil ? 0 : 30)
-                .brightness(detail == nil ? 0 : -0.12)
+                // Calm, not just soft: heavy blur, muted color and darker, all ramped together
+                // so busy covers recede into a quiet wash behind the card.
+                .blur(radius: detail == nil ? 0 : 60)
+                .saturation(detail == nil ? 1 : 0.55)
+                .brightness(detail == nil ? 0 : -0.22)
                 .allowsHitTesting(detail == nil)
             if let book = detail { detailOverlay(book) }
         }
