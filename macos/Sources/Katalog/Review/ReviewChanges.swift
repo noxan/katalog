@@ -43,14 +43,18 @@ extension ReviewSuggestion {
         case .seriesInTitle:
             title = item.newTitle ?? title
             series = keep
-            index = index ?? item.newIndex
+            index = Self.index(book, into: series, item.newIndex)
         case .seriesFound:
             // A series the book already has stays as spelled; it only gains the number.
             series = item.current.isEmpty ? keep : book.series
-            index = index ?? item.newIndex
+            index = Self.index(book, into: series, item.newIndex)
         case .seriesSibling:
+            // Only a book still as it was: with no series, or the junk one named.
+            guard (book.series ?? "").trimmingCharacters(in: .whitespaces) == item.current else { return nil }
             series = keep
+            index = Self.index(book, into: series, nil)
         case .seriesJunk:
+            guard (book.series ?? "").trimmingCharacters(in: .whitespaces) == item.current else { return nil }
             series = nil
             index = nil
         case .missingIdentity, .missingCover:
@@ -86,6 +90,14 @@ extension ReviewSuggestion {
             out.append(.init(field: "Series", from: old, to: new, alreadySet: true))
         }
         return out
+    }
+
+    /// The number the book gets in `series`: its own when the series stays,
+    /// otherwise the new one: a number belongs to the series it was written for.
+    private static func index(_ book: Book, into series: String?, _ new: Double?) -> Double? {
+        let old = (book.series ?? "").trimmingCharacters(in: .whitespaces)
+        let same = old.isEmpty || old.caseInsensitiveCompare(series ?? "") == .orderedSame
+        return same ? book.seriesIndex ?? new : new
     }
 
     private static func seriesLabel(_ name: String?, _ index: Double?) -> String {

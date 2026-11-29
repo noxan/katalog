@@ -618,7 +618,8 @@ fn series_siblings(books: &[Book], online: &[OnlineSeries], taken: &[i64]) -> Ve
                 key: format!("sibling:{key}"),
                 kind: ReviewKind::SeriesSibling,
                 options: rank(names.into_iter()),
-                items: unset.into_iter().map(|b| item(b, "")).collect(),
+                // `current` is the junk series being replaced, if any.
+                items: unset.into_iter().map(|b| item(b, b.series.as_deref().unwrap_or_default().trim())).collect(),
             }
         })
         .collect()

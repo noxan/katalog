@@ -13,12 +13,13 @@ private func item(_ title: String? = nil, index: Double? = nil) -> ReviewItem {
 }
 
 @Test func junkSeriesClearsSeriesAndIndexWithoutAName() throws {
-    let junk = ReviewSuggestion(key: "junk:novel", kind: .seriesJunk, options: ["Novel"], items: [item()])
+    let was = ReviewItem(bookId: 1, current: "Novel", newAuthors: [], newTitle: nil, newIndex: nil)
+    let junk = ReviewSuggestion(key: "junk:novel", kind: .seriesJunk, options: ["Novel"], items: [was])
     let b = book(series: "Novel", index: 2)
-    let edit = try #require(junk.edit(for: item(), book: b, keep: ""))
+    let edit = try #require(junk.edit(for: was, book: b, keep: ""))
     #expect(edit.series == nil && edit.seriesIndex == nil)
     #expect(edit.title == "Dune")
-    #expect(junk.edit(for: item(), book: book(), keep: "") == nil)
+    #expect(junk.edit(for: was, book: book(), keep: "") == nil)
 }
 
 @Test func seriesInTitleWithoutNewTitleKeepsTheTitle() throws {
@@ -44,7 +45,26 @@ private func item(_ title: String? = nil, index: Double? = nil) -> ReviewItem {
     let sibling = ReviewSuggestion(key: "sibling:x", kind: .seriesSibling, options: ["Dune"], items: [item(index: nil)])
     let edit = try #require(sibling.edit(for: item(index: nil), book: book(), keep: "Dune"))
     #expect(edit.series == "Dune" && edit.seriesIndex == nil)
-    let junk = try #require(sibling.edit(for: item(index: nil), book: book(series: "NOVEL"), keep: "Dune"))
+    let was = ReviewItem(bookId: 1, current: "NOVEL", newAuthors: [], newTitle: nil, newIndex: nil)
+    let junk = try #require(sibling.edit(for: was, book: book(series: "NOVEL"), keep: "Dune"))
     #expect(junk.series == "Dune")
     #expect(sibling.edit(for: item(index: nil), book: book(series: "Dune"), keep: "Dune") == nil)
+}
+
+@Test func aJunkSeriesNumberIsNotCarriedIntoTheFoundSeries() throws {
+    let found = ReviewSuggestion(key: "found:Q1", kind: .seriesFound, options: ["Hyperion Cantos"], items: [item(index: 1)])
+    let junk = book(series: "SF Masterworks", index: 23)
+    let edit = try #require(found.edit(for: item(index: 1), book: junk, keep: "Hyperion Cantos"))
+    #expect(edit.series == "Hyperion Cantos" && edit.seriesIndex == 1)
+    let title = ReviewSuggestion(key: "title:x", kind: .seriesInTitle, options: ["Hyperion Cantos"], items: [item("Hyperion", index: nil)])
+    let noNumber = try #require(title.edit(for: item("Hyperion", index: nil), book: junk, keep: "Hyperion Cantos"))
+    #expect(noNumber.seriesIndex == nil)
+}
+
+@Test func junkAndSiblingEditsIgnoreABookThatChanged() {
+    let was = ReviewItem(bookId: 1, current: "Novel", newAuthors: [], newTitle: nil, newIndex: nil)
+    let junk = ReviewSuggestion(key: "junk:novel", kind: .seriesJunk, options: ["Novel"], items: [was])
+    #expect(junk.edit(for: was, book: book(series: "Dune", index: 1), keep: "") == nil)
+    let sibling = ReviewSuggestion(key: "sibling:x", kind: .seriesSibling, options: ["Dune"], items: [item()])
+    #expect(sibling.edit(for: item(), book: book(series: "Other"), keep: "Dune") == nil)
 }
