@@ -29,3 +29,13 @@ private func item(_ title: String? = nil, index: Double? = nil) -> ReviewItem {
     #expect(edit.title == "One Piece Vol. 100")
     #expect(edit.series == "One Piece" && edit.seriesIndex == 100)
 }
+
+@Test func foundSeriesFillsTheNumberAndKeepsTheSeriesTheBookHas() throws {
+    let found = ReviewSuggestion(key: "found:Q1", kind: .seriesFound, options: ["Dune"], items: [item(index: 2)])
+    let edit = try #require(found.edit(for: item(index: 2), book: book(), keep: "Dune"))
+    #expect(edit.series == "Dune" && edit.seriesIndex == 2)
+    let own = ReviewItem(bookId: 1, current: "The Dune", newAuthors: [], newTitle: nil, newIndex: 2)
+    let kept = try #require(found.edit(for: own, book: book(series: "The Dune"), keep: "Dune"))
+    #expect(kept.series == "The Dune" && kept.seriesIndex == 2)
+    #expect(found.edit(for: item(index: 2), book: book(series: "Dune", index: 2), keep: "Dune") == nil)
+}

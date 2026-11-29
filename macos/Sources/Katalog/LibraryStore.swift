@@ -407,10 +407,10 @@ final class LibraryStore: ObservableObject {
     }
 
     /// Suggestions for Review mode. Scans the whole catalog, so off the main thread.
-    func reviewSuggestions() async -> [ReviewSuggestion] {
+    func reviewSuggestions(online: [OnlineSeries] = []) async -> [ReviewSuggestion] {
         let lib = self.lib
         return await Task.detached(priority: .utility) {
-            (try? lib.reviewSuggestions()) ?? []
+            (try? lib.reviewSuggestions(online: online)) ?? []
         }.value
     }
 

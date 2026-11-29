@@ -44,6 +44,10 @@ extension ReviewSuggestion {
             title = item.newTitle ?? title
             series = keep
             index = index ?? item.newIndex
+        case .seriesFound:
+            // A series the book already has stays as spelled; it only gains the number.
+            series = item.current.isEmpty ? keep : book.series
+            index = index ?? item.newIndex
         case .seriesJunk:
             series = nil
             index = nil

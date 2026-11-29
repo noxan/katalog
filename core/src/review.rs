@@ -24,6 +24,9 @@ pub enum ReviewKind {
     /// A series value that is not a series ("Novel", "SF Masterworks", the
     /// publisher). Applying clears series and number.
     SeriesJunk,
+    /// A book Wikidata lists in a series, found by an online lookup. Applying
+    /// sets the series, and the number if the book has none.
+    SeriesFound,
     /// Books with no usable title or author, as one group.
     MissingIdentity,
     /// One book without a cover.
@@ -41,7 +44,27 @@ pub struct ReviewItem {
     /// `SeriesInTitle`: the title without its series part (`None`: the title
     /// is the series name plus number and stays), and the number if any.
     pub new_title: Option<String>,
+    /// `SeriesInTitle`, `SeriesFound`: the number the book has in the series.
     pub new_index: Option<f64>,
+}
+
+/// What an online lookup knows about one book's place in a series.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct OnlineSeries {
+    pub book_id: i64,
+    /// The work is on record without any series: not part of one, so no
+    /// guessing it into one from its author's other books.
+    pub standalone: bool,
+    pub series: Vec<OnlineSeriesItem>,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct OnlineSeriesItem {
+    /// Wikidata item of the series; stable, so it keys the suggestion.
+    pub qid: String,
+    /// Every name of the series: English first, then the book's language.
+    pub names: Vec<String>,
+    pub index: Option<f64>,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -56,10 +79,19 @@ pub struct ReviewSuggestion {
 }
 
 pub fn suggest(books: &[Book]) -> Vec<ReviewSuggestion> {
+    suggest_with(books, &[])
+}
+
+/// `online` is what lookups found; a book found online is not also suggested
+/// from its title.
+pub fn suggest_with(books: &[Book], online: &[OnlineSeries]) -> Vec<ReviewSuggestion> {
+    let found = series_found(books, online);
+    let taken: Vec<i64> = found.iter().flat_map(|s| s.items.iter().map(|i| i.book_id)).collect();
     let mut out = author_spellings(books);
     out.extend(author_splits(books));
     out.extend(series_names(books));
-    out.extend(series_in_titles(books));
+    out.extend(found);
+    out.extend(series_in_titles(books, &taken));
     out.extend(series_junk(books));
     out.extend(missing(books));
     out
@@ -428,10 +460,10 @@ fn parse_series_title(book: &Book, library: &BTreeMap<String, BTreeMap<&str, Vec
     split_volume(title, false).map(|(name, index)| InTitle { name, index: Some(index), title: None })
 }
 
-fn series_in_titles(books: &[Book]) -> Vec<ReviewSuggestion> {
+fn series_in_titles(books: &[Book], taken: &[i64]) -> Vec<ReviewSuggestion> {
     let library = series_by_key(books);
     let mut groups: BTreeMap<String, (String, Vec<ReviewItem>, Vec<&Book>)> = BTreeMap::new();
-    for book in books {
+    for book in books.iter().filter(|b| !taken.contains(&b.id)) {
         let Some(InTitle { name, index, title }) = parse_series_title(book, &library) else { continue };
         let key = series_key(&name);
         // A kept title has nothing left to change once the series is recorded.
@@ -462,6 +494,54 @@ fn series_in_titles(books: &[Book]) -> Vec<ReviewSuggestion> {
             options.retain(|o| !seen.contains(o) && { seen.push(o.clone()); true });
             items.sort_by(|a, b| a.new_index.partial_cmp(&b.new_index).unwrap_or(std::cmp::Ordering::Equal));
             ReviewSuggestion { key: format!("title:{key}"), kind: ReviewKind::SeriesInTitle, options, items }
+        })
+        .collect()
+}
+
+/// Books an online lookup placed in a series. A book already in a series only
+/// gets its number, and only from the same series: a lookup never replaces one.
+fn series_found(books: &[Book], online: &[OnlineSeries]) -> Vec<ReviewSuggestion> {
+    let library = series_by_key(books);
+    let in_library = |item: &OnlineSeriesItem| {
+        item.names.iter().map(|n| series_key(n)).find(|k| {
+            library.get(k).is_some_and(|names| names.keys().all(|n| !is_junk_series(n, &[])))
+        })
+    };
+    let mut groups: BTreeMap<&str, (&OnlineSeriesItem, Vec<ReviewItem>)> = BTreeMap::new();
+    for found in online {
+        let Some(book) = books.iter().find(|b| b.id == found.book_id) else { continue };
+        let own = has_series(book).then(|| series_key(book.series.as_deref().unwrap_or_default()));
+        if own.is_some() && book.series_index.is_some() {
+            continue;
+        }
+        let mut usable = found.series.iter().filter(|i| i.names.iter().any(|n| !n.trim().is_empty()));
+        let chosen = match &own {
+            // Only the series it already has; all it can gain is the number.
+            Some(own) => usable
+                .find(|i| i.index.is_some() && i.names.iter().any(|n| series_key(n) == *own)),
+            // A series the library has, else one that numbers the book.
+            None => usable.min_by_key(|i| (in_library(i).is_none(), i.index.is_none())),
+        };
+        let Some(chosen) = chosen else { continue };
+        let current = if own.is_some() { book.series.as_deref().unwrap_or_default().trim() } else { "" };
+        groups
+            .entry(&chosen.qid)
+            .or_insert((chosen, Vec::new()))
+            .1
+            .push(ReviewItem { new_index: chosen.index, ..item(book, current) });
+    }
+    groups
+        .into_iter()
+        .map(|(qid, (chosen, mut items))| {
+            // The spelling the library already uses, then the series' own names.
+            let own = in_library(chosen)
+                .and_then(|key| rank(library[&key].iter().map(|(n, b)| (*n, b.len()))).into_iter().next());
+            let mut options: Vec<String> =
+                own.into_iter().chain(chosen.names.iter().take(2).cloned()).collect();
+            let mut seen = Vec::new();
+            options.retain(|o| !seen.contains(o) && { seen.push(o.clone()); true });
+            items.sort_by(|a, b| a.new_index.partial_cmp(&b.new_index).unwrap_or(std::cmp::Ordering::Equal));
+            ReviewSuggestion { key: format!("found:{qid}"), kind: ReviewKind::SeriesFound, options, items }
         })
         .collect()
 }
@@ -760,6 +840,76 @@ mod tests {
         assert_eq!(keys, ["junk:novel", "junk:novels", "junk:penguin", "junk:penguinclassics", "junk:sfmasterworks"]);
         assert_eq!(found[0].items.len(), 1);
         assert_eq!(found[0].options, ["NOVEL"]);
+    }
+
+    fn online(book_id: i64, series: &[(&str, &[&str], Option<f64>)]) -> OnlineSeries {
+        OnlineSeries {
+            book_id,
+            standalone: false,
+            series: series
+                .iter()
+                .map(|(qid, names, index)| OnlineSeriesItem {
+                    qid: qid.to_string(),
+                    names: names.iter().map(|n| n.to_string()).collect(),
+                    index: *index,
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn groups_found_series_and_offers_the_library_spelling_first() {
+        let books = [
+            book(1, "Rivers of London", &["Ben Aaronovitch"], Some("The Rivers of London")),
+            book(2, "Moon Over Soho", &["Ben Aaronovitch"], None),
+            book(3, "Broken Homes", &["Ben Aaronovitch"], Some("NOVEL")),
+            book(4, "Guards! Guards!", &["Terry Pratchett"], None),
+        ];
+        let rivers = ("Q1", &["Rivers of London", "Die Flüsse von London"][..]);
+        let found = suggest_with(
+            &books,
+            &[
+                online(2, &[(rivers.0, rivers.1, Some(2.0))]),
+                online(3, &[(rivers.0, rivers.1, Some(4.0))]),
+                // Several series: the one with a number wins over the first.
+                online(4, &[("Q9", &["City Watch"], None), ("Q8", &["Discworld"], Some(8.0))]),
+            ],
+        );
+        let found: Vec<_> = found.iter().filter(|s| s.kind == ReviewKind::SeriesFound).collect();
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[0].key, "found:Q1");
+        assert_eq!(found[0].options, ["The Rivers of London", "Rivers of London", "Die Flüsse von London"]);
+        let ids: Vec<_> = found[0].items.iter().map(|i| (i.book_id, i.new_index)).collect();
+        assert_eq!(ids, [(2, Some(2.0)), (3, Some(4.0))]);
+        assert_eq!(found[1].key, "found:Q8");
+    }
+
+    #[test]
+    fn a_series_found_online_never_replaces_or_duplicates() {
+        let mut numbered = book(1, "Moon Over Soho", &["Ben Aaronovitch"], Some("Rivers of London"));
+        numbered.series_index = Some(2.0);
+        let books = [
+            numbered,
+            book(2, "Broken Homes", &["Ben Aaronovitch"], Some("Rivers of London")),
+            book(3, "Whispers Underground", &["Ben Aaronovitch"], Some("Peter Grant")),
+            book(4, "Culture 01 - Consider Phlebas", &["Iain Banks"], None),
+        ];
+        let rivers = &["Rivers of London"][..];
+        let found = suggest_with(
+            &books,
+            &[
+                online(1, &[("Q1", rivers, Some(2.0))]),
+                online(2, &[("Q1", rivers, Some(4.0))]),
+                online(3, &[("Q1", rivers, Some(3.0))]),
+                online(4, &[("Q5", &["Culture"], Some(1.0))]),
+            ],
+        );
+        // Book 2 only gains a number; 1 has one, 3 is in another series. The
+        // lookup claims book 4 before its title does.
+        let cards: Vec<_> = found.iter().map(|s| (s.kind, s.items.iter().map(|i| i.book_id).collect::<Vec<_>>())).collect();
+        assert_eq!(cards, [(ReviewKind::SeriesFound, vec![2]), (ReviewKind::SeriesFound, vec![4])]);
+        assert_eq!(found[0].items[0].current, "Rivers of London");
+        assert_eq!(found[1].items[0].current, "");
     }
 
     #[test]

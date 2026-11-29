@@ -124,7 +124,7 @@ struct ReviewCard: View {
     private var field: String? {
         switch suggestion.kind {
         case .authorSpelling, .authorSplit: return "Author"
-        case .seriesName, .seriesInTitle, .seriesJunk: return "Series"
+        case .seriesName, .seriesInTitle, .seriesFound, .seriesJunk: return "Series"
         case .missingIdentity, .missingCover: return nil
         }
     }
@@ -137,7 +137,7 @@ struct ReviewCard: View {
             Text("No title or author").font(font)
         case .authorSplit, .seriesJunk:
             Text(keep).font(font)  // nothing to choose
-        case .authorSpelling, .seriesName, .seriesInTitle:
+        case .authorSpelling, .seriesName, .seriesInTitle, .seriesFound:
             if custom {
                 TextField("Name", text: $keep)
                     .textFieldStyle(.roundedBorder).font(font).frame(maxWidth: 280)
@@ -177,6 +177,8 @@ struct ReviewCard: View {
             return setsSeries
                 ? "Series name in the title · sets the series and shortens the title of \(books(changed))"
                 : "Series name in the title · shortens the title of \(books(changed)); the series is already set"
+        case .seriesFound:
+            return "Found on Wikidata · sets the series of \(books(changed))"
         case .seriesJunk:
             return "Not a series · clears it from \(books(changed))"
         case .missingIdentity, .missingCover:
@@ -218,7 +220,7 @@ struct ReviewCard: View {
             Button("Show All \(changed.count) Books") { withAnimation { expanded = true } }
                 .buttonStyle(.link).font(.system(size: 12))
         }
-        if total > changed.count && suggestion.kind != .seriesInTitle && suggestion.kind != .seriesJunk {
+        if total > changed.count && ![.seriesInTitle, .seriesFound, .seriesJunk].contains(suggestion.kind) {
             let rest = total - changed.count
             let waiting = all.filter { model.lookups[$0.id] == nil }.count
             Text(suggestion.kind != .missingIdentity

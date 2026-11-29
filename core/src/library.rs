@@ -213,8 +213,12 @@ impl Library {
     }
 
     /// Metadata that looks inconsistent across the library, for Review mode.
-    pub fn review_suggestions(&self) -> Result<Vec<crate::review::ReviewSuggestion>, KatalogError> {
-        Ok(crate::review::suggest(&self.list()?))
+    /// `online` is what series lookups found for these books, if any.
+    pub fn review_suggestions(
+        &self,
+        online: Vec<crate::review::OnlineSeries>,
+    ) -> Result<Vec<crate::review::ReviewSuggestion>, KatalogError> {
+        Ok(crate::review::suggest_with(&self.list()?, &online))
     }
 
     /// One-time catch-up for rows imported before the parser read publisher,
