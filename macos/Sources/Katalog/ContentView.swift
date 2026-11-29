@@ -223,6 +223,11 @@ struct ContentView: View {
             do { try await Task.sleep(for: .seconds(2)) } catch { return }
             highlightedBook = nil
         }
+        .onChange(of: store.filterRequest) {
+            guard let query = store.filterRequest else { return }
+            searchText = query
+            store.filterRequest = nil
+        }
         .onChange(of: store.bookToReveal, initial: true) {
             guard let id = store.bookToReveal, !searchText.isEmpty,
                   let book = store.books.first(where: { $0.id == id }),

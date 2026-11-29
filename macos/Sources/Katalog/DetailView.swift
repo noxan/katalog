@@ -110,8 +110,13 @@ struct DetailView: View {
             Text(book.title)
                 .font(.title2).fontWeight(.semibold).tracking(-0.3)
                 .foregroundStyle(Theme.text)
-            Text(book.authors.joined(separator: ", "))
-                .font(.body).foregroundStyle(Theme.subtle)
+            HStack(spacing: 0) {
+                ForEach(Array(book.authors.enumerated()), id: \.offset) { i, author in
+                    FilterLink(text: author) { filter(author) }
+                    if i < book.authors.count - 1 { Text(", ") }
+                }
+            }
+            .font(.body).foregroundStyle(Theme.subtle)
 
             Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 16, verticalSpacing: 10) {
                 ForEach(metadataRows, id: \.0) { label, value, field in
@@ -119,6 +124,8 @@ struct DetailView: View {
                         Text(label).foregroundStyle(Theme.subtle)
                         if value.isEmpty, let field {
                             placeholder("Add \(label.lowercased())…", field)
+                        } else if label == "Series", let series = book.series {
+                            FilterLink(text: value) { filter(series) }.foregroundStyle(Theme.text)
                         } else {
                             Text(value).foregroundStyle(Theme.text).textSelection(.enabled)
                         }
@@ -156,6 +163,12 @@ struct DetailView: View {
         Button(text) { edit(field) }
             .buttonStyle(.plain)
             .foregroundStyle(Theme.subtle.opacity(0.6))
+    }
+
+    /// Filter the main grid to `query` and close the detail.
+    private func filter(_ query: String) {
+        store.filterRequest = query
+        dismiss()
     }
 
     private func edit(_ field: EditView.Field? = nil) {
@@ -317,5 +330,20 @@ struct DetailView: View {
     private func send(to device: Device) {
         do { kindle.send(book, epubPath: try store.transferPath(book), to: device) }
         catch { status = "Failed: \(error.localizedDescription)" }
+    }
+}
+
+/// Text that reads as a link: pointing hand and underline on hover.
+private struct FilterLink: View {
+    let text: String
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(text, action: action)
+            .buttonStyle(.plain)
+            .underline(hovering)
+            .pointerStyle(.link)
+            .onHover { hovering = $0 }
     }
 }
