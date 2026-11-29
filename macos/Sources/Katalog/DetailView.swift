@@ -66,11 +66,6 @@ struct DetailView: View {
                                 .transition(reduceMotion ? .opacity : .push(from: slideEdge))
                         }
                         .frame(width: size.width, height: size.height)
-                        // Depth: the card in focus floats above the grid and the peeking neighbors —
-                        // a hairline rim catches the light, a deep soft shadow lifts it.
-                        .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous)
-                            .strokeBorder(.white.opacity(0.12), lineWidth: 1))
-                        .shadow(color: .black.opacity(0.6), radius: 40, y: 24)
                         navButton(1).frame(width: Self.gutter)
                     }
                 }
@@ -147,7 +142,11 @@ struct DetailView: View {
         }
         .background(Theme.bg)
         .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
-        .shadow(color: .black.opacity(0.35), radius: 30, y: 10)
+        // Depth: the card in focus floats above the grid and the peeking neighbors — a hairline
+        // rim catches the light, a deep soft shadow lifts it. Both live on the card so they slide with it.
+        .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous)
+            .strokeBorder(.white.opacity(0.12), lineWidth: 1))
+        .shadow(color: .black.opacity(0.6), radius: 40, y: 24)
         // ponytail: chrome floats over the card (fixed while scrolling).
         .overlay(alignment: .topLeading) { if draft == nil { closeButton } }
         .overlay(alignment: .topTrailing) { chrome }
