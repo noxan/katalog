@@ -307,11 +307,14 @@ impl Library {
         copy: bool,
         organize: bool,
     ) -> Result<Vec<ImportOutcome>, KatalogError> {
-        let mut known: Vec<(Vec<String>, Book)> = self
-            .list()?
-            .into_iter()
-            .map(|b| (matching::keys_for(&b.title, b.isbn.as_deref()), b))
-            .collect();
+        // Match key -> index into `books`; keeps the per-file lookup O(keys).
+        let mut books: Vec<Book> = self.list()?;
+        let mut known: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+        for (i, b) in books.iter().enumerate() {
+            for k in matching::keys_for(&b.title, b.isbn.as_deref()) {
+                known.entry(k).or_insert(i);
+            }
+        }
 
         let mut out = Vec::with_capacity(epub_paths.len());
         for path in epub_paths {
@@ -326,8 +329,9 @@ impl Library {
                 }
             };
             let incoming = matching::keys_for(&meta.title, meta.isbn.as_deref());
-            match known.iter().find(|(keys, _)| matching::shares_key(&incoming, keys)) {
-                Some((_, existing)) => out.push(ImportOutcome::Duplicate {
+            // Earliest book wins, like the old first-match scan.
+            match incoming.iter().filter_map(|k| known.get(k)).min().map(|&i| &books[i]) {
+                Some(existing) => out.push(ImportOutcome::Duplicate {
                     hit: DuplicateHit {
                         existing: existing.clone(),
                         incoming_title: meta.title,
@@ -340,7 +344,11 @@ impl Library {
                 None => match self.index_parsed(meta, &src, copy, organize) {
                     Ok(book) => {
                         out.push(ImportOutcome::Imported { id: book.id });
-                        known.push((incoming, book));
+                        let i = books.len();
+                        for k in incoming {
+                            known.entry(k).or_insert(i);
+                        }
+                        books.push(book);
                     }
                     Err(e) => out.push(ImportOutcome::Failed { reason: e.to_string() }),
                 },

@@ -184,7 +184,8 @@ final class LibraryStore: ObservableObject {
     }
 
     func refresh() {
-        books = (try? lib.list()) ?? []
+        // Keep the last good list: a transient DB error must not blank the UI.
+        do { books = try lib.list() } catch { NSLog("Katalog: refresh failed: \(error)") }
     }
 
     /// User imports currently running; drives the toolbar spinner. `books` only
