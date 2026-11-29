@@ -171,6 +171,9 @@ struct ReviewCard: View {
         case .seriesName:
             return "\(suggestion.options.count) names · changes the series of \(changed) of \(books(total))"
         case .seriesInTitle:
+            if suggestion.items.allSatisfy({ $0.newTitle == nil }) {
+                return "Series number in the title · sets the series of \(books(changed))"
+            }
             return setsSeries
                 ? "Series name in the title · sets the series and shortens the title of \(books(changed))"
                 : "Series name in the title · shortens the title of \(books(changed)); the series is already set"

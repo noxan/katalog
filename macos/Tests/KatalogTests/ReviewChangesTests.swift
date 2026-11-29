@@ -20,3 +20,12 @@ private func item(_ title: String? = nil, index: Double? = nil) -> ReviewItem {
     #expect(edit.title == "Dune")
     #expect(junk.edit(for: item(), book: book(), keep: "") == nil)
 }
+
+@Test func seriesInTitleWithoutNewTitleKeepsTheTitle() throws {
+    let suggestion = ReviewSuggestion(key: "title:onepiece", kind: .seriesInTitle,
+                                      options: ["One Piece"], items: [item(nil, index: 100)])
+    let b = book(title: "One Piece Vol. 100")
+    let edit = try #require(suggestion.edit(for: item(nil, index: 100), book: b, keep: "One Piece"))
+    #expect(edit.title == "One Piece Vol. 100")
+    #expect(edit.series == "One Piece" && edit.seriesIndex == 100)
+}
