@@ -176,10 +176,11 @@ enum SeriesMatch {
         return tag.count == 2 ? tag : three[tag]
     }
 
-    /// The series' names the card should offer: English, then the book's language.
+    /// The series' names the card should offer: English, the book's language,
+    /// then Wikidata's "mul" (many languages: often the only Latin-script label).
     static func preferred(_ series: WikidataSeries, language: String?) -> [String] {
         var seen = Set<String>()
-        return ["en", language].compactMap { $0 }.compactMap { series.labels[$0] }.filter { seen.insert($0).inserted }
+        return ["en", language, "mul"].compactMap { $0 }.compactMap { series.labels[$0] }.filter { seen.insert($0).inserted }
     }
 
     /// Every name of the series, preferred ones first.

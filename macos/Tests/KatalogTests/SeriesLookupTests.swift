@@ -98,6 +98,16 @@ private func resolved(_ book: Book, _ works: [WikidataWork]) -> OnlineSeries? {
     #expect(SeriesMatch.languageCode(nil) == nil)
 }
 
+@Test func offersTheMulLabelAfterEnglishAndTheBookLanguage() {
+    // Q8337 has no "en" label: its Latin-script name is under "mul".
+    let potter = WikidataSeries(qid: "Q8337", labels: ["mul": "Harry Potter", "ar": "هاري بوتر", "ja": "ハリー・ポッター"],
+                                aliases: [], ordinal: 1)
+    #expect(SeriesMatch.preferred(potter, language: "en") == ["Harry Potter"])
+    #expect(SeriesMatch.names(of: potter, language: nil).first == "Harry Potter")
+    let witcher = WikidataSeries(qid: "Q1", labels: ["en": "The Witcher", "de": "Hexer", "mul": "Wiedźmin"], aliases: [], ordinal: nil)
+    #expect(SeriesMatch.preferred(witcher, language: "de") == ["The Witcher", "Hexer", "Wiedźmin"])
+}
+
 @Test func findsTheFamilyNameInListedAndSuffixedForms() {
     #expect(SeriesMatch.familyName("Tolkien, J.R.R.") == "Tolkien")
     #expect(SeriesMatch.familyName("Martin Luther King Jr.") == "King")
