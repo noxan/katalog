@@ -279,35 +279,38 @@ actor SeriesLookup {
     private func search(_ query: String, book: Book, title: String) async throws -> [WikidataWork] {
         let ids = WikidataJSON.searchIDs(try await get(["action": "query", "list": "search", "srsearch": query, "srlimit": "5", "srprop": ""]))
         guard !ids.isEmpty else { return [] }
-        let found = WikidataJSON.entities(try await entities(ids, props: "labels|aliases|claims"))
+        let found = try await entities(ids, props: "labels|aliases|claims")
         let wanted = SeriesMatch.wanted(book, title)
         let works = ids.compactMap { found[$0] }.filter { work in
             !work.authors.isEmpty && work.names.contains { wanted.contains(SeriesMatch.key($0)) }
         }
         guard !works.isEmpty else { return [] }
-        let authors = WikidataJSON.entities(try await entities(Array(Set(works.flatMap(\.authors))), props: "labels|aliases"))
-        let series = WikidataJSON.entities(try await entities(Array(Set(works.flatMap { $0.series.map(\.qid) })), props: "labels|aliases"))
+        let authors = try await entities(Array(Set(works.flatMap(\.authors))), props: "labels|aliases")
+        let series = try await entities(Array(Set(works.flatMap { $0.series.map(\.qid) })), props: "labels|aliases")
         return WikidataJSON.works(works, authors: authors, series: series)
     }
 
     /// `wbgetentities` for any number of ids, 50 at a time.
-    private func entities(_ ids: [String], props: String) async throws -> Data {
-        var merged: [String: Any] = [:]
+    private func entities(_ ids: [String], props: String) async throws -> [String: WikidataJSON.Entity] {
+        var merged: [String: WikidataJSON.Entity] = [:]
         for start in stride(from: 0, to: ids.count, by: 50) {
             let data = try await get(["action": "wbgetentities", "ids": ids[start..<min(start + 50, ids.count)].joined(separator: "|"),
                                       "props": props])
-            let part = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["entities"] as? [String: Any] ?? [:]
-            merged.merge(part) { $1 }
+            merged.merge(WikidataJSON.entities(data)) { $1 }
         }
-        return try JSONSerialization.data(withJSONObject: ["entities": merged])
+        return merged
     }
 
     private static let api = "https://www.wikidata.org/w/api.php"
     private static let userAgent = "Katalog/\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev") (https://github.com/noxan/katalog)"
 
-    /// One request, a second after the last. A 429 or a server error stops the
-    /// lookup rather than being retried into.
+    /// One request, a second after the last. Any failure (an HTTP error, or an
+    /// error answer sent with status 200) stops the lookup rather than being
+    /// retried into, and is never cached; a Retry-After is honored until it passes.
     private func get(_ params: [String: String]) async throws -> Data {
+        if let retryAt, retryAt > Date() {
+            throw SeriesLookupError(errorDescription: "Wikidata asked to wait. Try again in \(Int(retryAt.timeIntervalSinceNow.rounded(.up))) s.")
+        }
         if let last = lastRequest {
             try await Task.sleep(until: last + .seconds(1))
         }
