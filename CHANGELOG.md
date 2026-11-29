@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.2.1 — 2026-11-29
+
+### Changed
+- Faster Kindle scans: Katalog reads only MOBI headers, saves scan progress in batches, and skips files that haven't changed.
+- Review suggestions wait until you stop typing and pause while an import runs.
+- Folder imports and book removal no longer block the interface.
+- Kindles are detected by their documents and system folders.
+- A full Kindle now shows a clear explanation.
+
+### Fixed
+- Failed edits, moves and imports no longer lose, duplicate or corrupt book files; the original stays in place.
+- Sending to a Kindle replaces the device copy only after the new one is fully written, including on FAT volumes, and cleans up leftover temp files.
+- A Kindle book's details are checked again before it is deleted from the device.
+- A slow or hung network drive no longer blocks launch.
+- Interrupted or overlapping scans no longer lose progress or bring back removed entries.
+- MOBI conversion keeps links, images and the table of contents in large books and with unusual file paths.
+- Oversized device index files and cover downloads are skipped safely.
+- Series numbers are kept within valid limits.
+- Unusual identifiers no longer crash the ISBN check.
+- The book list stays visible when a refresh fails, and Review updates after imports finish.
+
 ## 0.2.0 — 2026-11-29
 
 ### Added
