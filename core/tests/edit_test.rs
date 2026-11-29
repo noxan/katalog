@@ -462,3 +462,31 @@ fn update_rejects_a_missing_referenced_file_before_changing_the_index() {
     assert!(lib.update(book.id, edit).is_err());
     assert_eq!(lib.get(book.id).unwrap().unwrap().title, book.title);
 }
+
+/// A failing index UPDATE after the file was reorganized moves it back, so the
+/// row's path still exists.
+#[test]
+fn update_failure_rolls_back_reorganized_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = lib_in(tmp.path());
+    let book = lib.import(fixture_str(), true, true).unwrap();
+
+    let conn = rusqlite::Connection::open(tmp.path().join("library.db")).unwrap();
+    conn.execute_batch(
+        "CREATE TRIGGER fail_title BEFORE UPDATE OF title ON books
+         BEGIN SELECT RAISE(ABORT, 'x'); END;",
+    )
+    .unwrap();
+
+    let mut edit = edit_from(&book);
+    edit.title = "Totally Different".into();
+    edit.cover = Some(tiny_png());
+    assert!(lib.update(book.id, edit).is_err());
+
+    let row = lib.get(book.id).unwrap().unwrap();
+    assert_eq!(row.file_path, book.file_path);
+    assert!(Path::new(&row.file_path).exists(), "file back at the row's path");
+    assert_eq!(row.cover_path, book.cover_path, "cover untouched");
+    let covers = std::fs::read_dir(tmp.path().join("Covers")).unwrap().count();
+    assert_eq!(covers, usize::from(book.cover_path.is_some()), "no stray cover file");
+}

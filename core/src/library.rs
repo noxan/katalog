@@ -411,37 +411,34 @@ impl Library {
         }
 
         // Reorganize the managed file to match a changed title/author.
+        let orig_path = file_path.clone();
+        let mut moved = false;
         if let Some(new_path) = new_path {
             fs::create_dir_all(new_path.parent().unwrap_or(&self.books_dir))?;
             fs::rename(&file_path, &new_path)?;
-            self.prune_empty_dirs(file_path.parent().map(Path::to_path_buf));
+            moved = true;
             file_path = new_path;
         }
 
         // 3. Refresh the cached cover file the UI reads, and its indexed path.
         // A new cover is written under a content-versioned name so cover_path
         // actually changes — otherwise SwiftUI sees an unchanged path and the
-        // grid keeps showing the stale image.
-        let cover_path = if edit.remove_cover {
-            if let Some(old) = &book.cover_path {
-                let _ = fs::remove_file(old);
-            }
-            None
-        } else if let Some(bytes) = &edit.cover {
-            let p = self.covers_dir.join(cover_name(id, bytes));
-            fs::write(&p, bytes)?;
-            if let Some(old) = &book.cover_path {
-                if old.as_str() != p.to_string_lossy() {
-                    let _ = fs::remove_file(old);
-                }
-            }
-            Some(p.to_string_lossy().into_owned())
-        } else {
-            book.cover_path.clone()
-        };
+        // grid keeps showing the stale image. The old cover is deleted only
+        // once the row is updated, so a failure leaves the old one in place.
+        let mut new_cover = None;
+        let applied = (|| -> Result<Option<String>, KatalogError> {
+            let cover_path = if edit.remove_cover {
+                None
+            } else if let Some(bytes) = &edit.cover {
+                let p = self.covers_dir.join(cover_name(id, bytes));
+                fs::write(&p, bytes)?;
+                new_cover = Some(p.clone());
+                Some(p.to_string_lossy().into_owned())
+            } else {
+                book.cover_path.clone()
+            };
 
-        // 4. Update the index row.
-        {
+            // 4. Update the index row.
             let conn = self.lock();
             conn.execute(
                 "UPDATE books SET title=?1, authors=?2, series=?3, series_index=?4, publisher=?5,
@@ -461,6 +458,30 @@ impl Library {
                     id,
                 ],
             )?;
+            Ok(cover_path)
+        })();
+        let cover_path = match applied {
+            Ok(c) => c,
+            Err(e) => {
+                // Keep the file where the row says it is.
+                if moved {
+                    let _ = fs::rename(&file_path, &orig_path);
+                }
+                if let Some(p) = &new_cover {
+                    if book.cover_path.as_deref() != Some(&*p.to_string_lossy()) {
+                        let _ = fs::remove_file(p);
+                    }
+                }
+                return Err(e);
+            }
+        };
+        if moved {
+            self.prune_empty_dirs(orig_path.parent().map(Path::to_path_buf));
+        }
+        if let Some(old) = &book.cover_path {
+            if cover_path.as_ref() != Some(old) {
+                let _ = fs::remove_file(old);
+            }
         }
 
         self.get(id)?
