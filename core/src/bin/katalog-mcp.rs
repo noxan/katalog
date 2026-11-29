@@ -256,7 +256,8 @@ fn open_library() -> Result<std::sync::Arc<Library>, String> {
             format!("{home}/Library/Containers/org.stromer.katalog/Data/Library/Application Support/Katalog/library.db")
         }
     };
-    match std::fs::metadata(&db) {
+    // Open, not stat: the container lets a foreign process stat the file but not read it.
+    match std::fs::File::open(&db) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             return Err("Katalog library not found. Open Katalog once.".into())
         }
