@@ -5,17 +5,6 @@ import KatalogCore
 
 private let epubType = UTType(filenameExtension: "epub") ?? .data
 
-/// The single modal a book cell can open — detail or metadata editor.
-private enum BookSheet: Identifiable {
-    case detail(Book), edit(Book)
-    var id: String {
-        switch self {
-        case .detail(let b): return "detail-\(b.id)"
-        case .edit(let b): return "edit-\(b.id)"
-        }
-    }
-}
-
 /// Everything the display order depends on — the trigger for re-sorting.
 private struct OrderKey: Equatable {
     let books: [Book]
@@ -27,12 +16,18 @@ struct ContentView: View {
     @EnvironmentObject var store: LibraryStore
     @EnvironmentObject var kindle: KindleWatcher
     @State private var importing = false
-    // One sheet route: stacking two .sheet(item:) on the same view leaves the
-    // second binding stuck after first dismiss, so a second edit won't open.
-    @State private var sheet: BookSheet?
+    /// The book open in the in-window detail card (over the blurred grid), and whether it opens in edit mode.
+    @State private var detail: Book?
+    @State private var detailEditing = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    // Where the card grows from: the last pointer-down in the grid, as a unit point of the window.
+    @State private var tapPoint: CGPoint?
+    @State private var openAnchor = UnitPoint.center
+    @State private var windowSize = CGSize.zero
     @State private var prompts: [DuplicatePrompt] = []
     @State private var pendingRemoval: Book?
     @State private var searchText = ""
+    @State private var toolbarInset: CGFloat = 0   // toolbar height, re-applied after the blur layer ignores it
     // Review mode swaps the grid for suggestions about the library's metadata.
     @State private var reviewing = false
     @StateObject private var review = ReviewModel()
@@ -46,13 +41,17 @@ struct ContentView: View {
     /// result until its inputs actually change.
     @State private var ordered: [Book] = []
 
+    #if DEBUG
+    private static var debugOpened = false
+    #endif
+
     private let columns = [GridItem(.adaptive(minimum: Theme.coverWidth), spacing: Theme.spacing)]
 
-    var body: some View {
+    @ViewBuilder private var mainContent: some View {
         Group {
             if reviewing {
                 ReviewView(model: review, store: store,
-                           onOpen: { sheet = .detail($0) }, onEdit: { sheet = .edit($0) })
+                           onOpen: { open($0) }, onEdit: { open($0, editing: true) })
             } else if store.books.isEmpty {
                 // Keep the welcome view outside ScrollView: a scroll view gives
                 // its content no finite height, so vertical spacers collapse and
@@ -62,6 +61,36 @@ struct ContentView: View {
                 libraryGrid
             }
         }
+    }
+
+    private func detailOverlay(_ book: Book) -> some View {
+        DetailView(book: book, ordered: ordered, startEditing: detailEditing) { detail = nil }
+            .id(book.id)
+            .transition(reduceMotion ? .opacity : .scale(scale: 0.15, anchor: openAnchor).combined(with: .opacity))
+    }
+
+    var body: some View {
+        ZStack {
+            mainContent
+                // Blur the full window height: the grid draws under the toolbar but its bounds stop
+                // at the safe area, so blurring only the bounds left a seam at the toolbar's edge.
+                // The grid's ScrollView still insets its content by the safe area.
+                .safeAreaPadding(.top, toolbarInset)   // ...but keep the grid's content below the toolbar
+                .ignoresSafeArea(.container, edges: .top)
+                // Calm, not just soft: heavy blur, muted color and darker, all ramped together
+                // so busy covers recede into a quiet wash behind the card.
+                .blur(radius: detail == nil ? 0 : 60)
+                // The toolbar's scroll-edge shade ends in a hard band over the blur; drop it while a book is open.
+                .scrollEdgeEffectHidden(detail != nil, for: .top)
+                .saturation(detail == nil ? 1 : 0.55)
+                .brightness(detail == nil ? 0 : -0.22)
+                .allowsHitTesting(detail == nil)
+            if let book = detail { detailOverlay(book) }
+        }
+        .animation(reduceMotion ? .easeInOut(duration: 0.2) : .spring(duration: 0.45, bounce: 0.15), value: detail != nil)
+        .coordinateSpace(name: "library")
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { windowSize = $0 }
+        .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.top } action: { toolbarInset = $0 }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Theme.bg)
         .alert("Library folder unavailable",
@@ -80,6 +109,14 @@ struct ContentView: View {
         .onChange(of: OrderKey(books: store.books, sort: sortOrder, group: grouping),
                   initial: true) {
             ordered = grouping.sorted(store.books, by: sortOrder)
+            #if DEBUG
+            // Screenshot aid: open the first book on launch (-KatalogOpenFirstBook [-KatalogEdit]).
+            if detail == nil, !Self.debugOpened, CommandLine.arguments.contains("-KatalogOpenFirstBook"),
+               let first = ordered.first {
+                Self.debugOpened = true
+                open(first, editing: CommandLine.arguments.contains("-KatalogEdit"))
+            }
+            #endif
         }
         .dropDestination(for: URL.self) { urls, _ in
             // Enumerate off-main: big folders would freeze the UI.
@@ -129,17 +166,6 @@ struct ContentView: View {
             Task { await store.importRestoredBooks() }
         }
         .onReceive(NotificationCenter.default.publisher(for: .importBooks)) { _ in importing = true }
-        .onReceive(NotificationCenter.default.publisher(for: .editCurrentBook)) { _ in
-            if case .detail(let book) = sheet { sheet = .edit(book) }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .revealCurrentBook)) { _ in
-            guard let book = currentBook else { return }
-            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: book.filePath)])
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .removeCurrentBook)) { _ in
-            guard let book = currentBook else { return }
-            pendingRemoval = book
-        }
         .fileImporter(isPresented: $importing, allowedContentTypes: [epubType, .folder],
                       allowsMultipleSelection: true) { result in
             if case .success(let urls) = result {
@@ -147,12 +173,6 @@ struct ContentView: View {
                     let epubs = await Task.detached { [store] in store.epubURLs(from: urls) }.value
                     prompts = await store.importBatch(epubs)
                 }
-            }
-        }
-        .sheet(item: $sheet) { route in
-            switch route {
-            case .detail(let book): DetailView(book: book, ordered: ordered)
-            case .edit(let book): EditView(book: book) { _ in }
             }
         }
         .sheet(isPresented: Binding(get: { !prompts.isEmpty },
@@ -176,7 +196,7 @@ struct ContentView: View {
         ) {
             Button("Remove", role: .destructive) {
                 guard let book = pendingRemoval else { return }
-                sheet = nil
+                detail = nil
                 store.remove(book)
                 pendingRemoval = nil
             }
@@ -199,7 +219,7 @@ struct ContentView: View {
                 } else {
                     LazyVGrid(columns: columns, spacing: Theme.spacing) {
                         ForEach(books) { book in
-                            Button { sheet = .detail(book) } label: {
+                            Button { open(book) } label: {
                                 BookCell(book: book, onDevice: kindle.onDevice(book), style: gridStyle,
                                          highlighted: book.id == highlightedBook)
                             }
@@ -209,6 +229,9 @@ struct ContentView: View {
                         }
                     }
                     .padding(Theme.spacing)
+                    .simultaneousGesture(
+                        DragGesture(minimumDistance: 0, coordinateSpace: .named("library"))
+                            .onChanged { tapPoint = $0.location })
                 }
             }
             .onChange(of: target, initial: true) {
@@ -303,11 +326,15 @@ struct ContentView: View {
         Toggle(title, isOn: Binding(get: { selected }, set: { if $0 { action() } }))
     }
 
+    private func open(_ book: Book, editing: Bool = false) {
+        detailEditing = editing
+        openAnchor = tapPoint.map { UnitPoint(x: $0.x / max(windowSize.width, 1), y: $0.y / max(windowSize.height, 1)) } ?? .center
+        tapPoint = nil
+        detail = book
+    }
+
     private var currentBook: Book? {
-        switch sheet {
-        case .detail(let book), .edit(let book): return book
-        case nil: return nil
-        }
+        detail
     }
 
     /// Apply the user's decision to the current duplicate — or, with
@@ -325,7 +352,7 @@ struct ContentView: View {
 
     // Same actions as DetailView's overflow/context menu.
     @ViewBuilder private func bookMenu(_ book: Book) -> some View {
-        Button { sheet = .edit(book) } label: {
+        Button { open(book, editing: true) } label: {
             Label("Edit Metadata…", systemImage: "pencil")
         }
         .keyboardShortcut("e", modifiers: .command)
@@ -616,14 +643,14 @@ struct BookCell: View {
                 }
                 .overlay(alignment: .topLeading) {
                     if let index = book.seriesIndex {
-                        Text("#\(EditView.formatIndex(index))")
+                        Text("#\(BookDraft.formatIndex(index))")
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(.white)
                             .padding(.horizontal, 6)
                             .padding(.vertical, 3)
                             .background(.black.opacity(0.7), in: Capsule())
                             .padding(6)
-                            .help("Book \(EditView.formatIndex(index)) in \(book.series ?? "series")")
+                            .help("Book \(BookDraft.formatIndex(index)) in \(book.series ?? "series")")
                     }
                 }
                 .clipShape(RoundedRectangle(cornerRadius: Theme.radius))
@@ -710,7 +737,8 @@ struct CoverImage: View {
     var body: some View {
         // Read the cache in body so a re-render of an already-decoded cover
         // draws immediately instead of flashing the placeholder.
-        let image = decoded ?? cacheKey.flatMap { coverCache.object(forKey: $0) }
+        // Cache first: `decoded` may still hold the previous path's image when a view is reused.
+        let image = cacheKey.flatMap { coverCache.object(forKey: $0) } ?? decoded
         Group {
             if let image {
                 Image(nsImage: image).resizable().aspectRatio(contentMode: .fill).clipped()
@@ -719,6 +747,7 @@ struct CoverImage: View {
             }
         }
         .task(id: cacheKey) {
+            decoded = nil   // never show the previous path's cover while this one decodes
             guard let path, let key = cacheKey, coverCache.object(forKey: key) == nil else { return }
             let size = maxPixel
             let image = await Task.detached(priority: .userInitiated) {
