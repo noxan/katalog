@@ -67,6 +67,14 @@ enum WikidataJSON {
         enum Key: String, CodingKey { case value }
     }
 
+    /// The message of an API error. MediaWiki reports those, maxlag among them,
+    /// with HTTP 200 and an `error` object.
+    static func apiError(_ data: Data) -> String? {
+        struct Failure: Decodable { struct Info: Decodable { let code: String?; let info: String? }; let error: Info? }
+        guard let info = (try? JSONDecoder().decode(Failure.self, from: data))?.error else { return nil }
+        return info.info ?? info.code ?? "unknown error"
+    }
+
     /// The ids a `list=search` answer names, best first.
     static func searchIDs(_ data: Data) -> [String] {
         struct Search: Decodable { struct Hit: Decodable { let title: String }; let query: Q?
@@ -218,6 +226,8 @@ actor SeriesLookup {
     private var entries: [String: Entry]
     private let file: URL
     private var lastRequest: ContinuousClock.Instant?
+    /// Wikidata asked us to wait until then.
+    private var retryAt: Date?
 
     init(root: URL) {
         file = root.appendingPathComponent("series-lookups.json")
@@ -301,9 +311,14 @@ actor SeriesLookup {
         var request = URLRequest(url: comps.url!)
         request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
         let (data, response) = try await URLSession.shared.data(for: request)
-        if let http = response as? HTTPURLResponse, http.statusCode == 429 || http.statusCode >= 500 {
-            let wait = http.value(forHTTPHeaderField: "Retry-After").map { " Try again in \($0) s." } ?? ""
-            throw SeriesLookupError(errorDescription: "Wikidata answered \(http.statusCode).\(wait)")
+        let http = response as? HTTPURLResponse
+        let status = http?.statusCode ?? 200
+        let apiError = WikidataJSON.apiError(data)
+        guard (200..<300).contains(status), apiError == nil else {
+            let seconds = http?.value(forHTTPHeaderField: "Retry-After").flatMap(Double.init)
+            retryAt = seconds.map { Date().addingTimeInterval($0) }
+            let wait = seconds.map { " Try again in \(Int($0)) s." } ?? ""
+            throw SeriesLookupError(errorDescription: "Wikidata answered \(apiError ?? String(status)).\(wait)")
         }
         return data
     }

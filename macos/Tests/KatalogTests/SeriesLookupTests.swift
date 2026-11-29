@@ -97,3 +97,16 @@ private func resolved(_ book: Book, _ works: [WikidataWork]) -> OnlineSeries? {
     #expect(SeriesMatch.languageCode("xyz") == nil)
     #expect(SeriesMatch.languageCode(nil) == nil)
 }
+
+@Test func findsTheFamilyNameInListedAndSuffixedForms() {
+    #expect(SeriesMatch.familyName("Tolkien, J.R.R.") == "Tolkien")
+    #expect(SeriesMatch.familyName("Martin Luther King Jr.") == "King")
+    #expect(SeriesMatch.familyName("Frank Herbert") == "Herbert")
+    #expect(SeriesMatch.familyName("Madonna") == "Madonna")
+}
+
+@Test func readsAnApiErrorSentWithStatus200() {
+    let maxlag = Data(#"{"error":{"code":"maxlag","info":"Waiting for a database server"}}"#.utf8)
+    #expect(WikidataJSON.apiError(maxlag) == "Waiting for a database server")
+    #expect(WikidataJSON.apiError(Data(#"{"entities":{}}"#.utf8)) == nil)
+}
