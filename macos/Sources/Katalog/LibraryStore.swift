@@ -65,6 +65,8 @@ struct ImportReport {
 final class LibraryStore: ObservableObject {
     @Published private(set) var books: [Book] = []
     @Published var bookToReveal: Int64?
+    /// Set by the detail view to filter the grid; ContentView copies it into the search field.
+    @Published var filterRequest: String?
 
     /// Where imported epubs are stored. Changing it re-opens the library. Set it
     /// through `changeBooksDir` so the bookmark stays in step.

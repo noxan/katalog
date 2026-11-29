@@ -13,6 +13,10 @@ struct EditView: View {
     let book: Book
     /// Called with the saved book so the detail view can refresh in place.
     var onSaved: (Book) -> Void
+    /// The book `delta` places away in the caller's order, if any (⌘[ / ⌘]).
+    var neighbor: (Int) -> Book? = { _ in nil }
+    /// Move the editor to another book; the caller re-keys this view.
+    var onOpen: (Book) -> Void = { _ in }
 
     @State private var title: String
     @State private var authors: [String]
@@ -30,9 +34,33 @@ struct EditView: View {
     @State private var saving = false       // save in flight (epub rewrite), blocks resubmit
     @State private var fetching = false     // applying a picked result (cover download)
     @State private var showingSearch = false
+    @FocusState private var focus: Field?
 
-    init(book: Book, onSaved: @escaping (Book) -> Void) {
+    @State private var proposed: [Proposed] = []   // fetched fields awaiting the user's pick
+    @State private var showingProposal = false
+    @State private var confirmingDiscard = false
+    @State private var known: [Field: [String]] = [:]   // distinct library values per field, for suggestions
+
+    /// One field an online result would change; `apply` writes it into the form.
+    struct Proposed: Identifiable {
+        let id = UUID()
+        let label: String
+        var from = ""
+        var to = ""
+        var cover: Data?
+        var on = true
+        let apply: () -> Void
+    }
+
+    enum Field: Hashable { case author, title, series, publisher, isbn, language, description }
+    private let initialFocus: Field?
+
+    init(book: Book, focus: Field? = nil, neighbor: @escaping (Int) -> Book? = { _ in nil },
+         onOpen: @escaping (Book) -> Void = { _ in }, onSaved: @escaping (Book) -> Void) {
         self.book = book
+        self.neighbor = neighbor
+        self.onOpen = onOpen
+        self.initialFocus = focus
         self.onSaved = onSaved
         _title = State(initialValue: book.title)
         _authors = State(initialValue: book.authors.isEmpty ? [""] : book.authors)
@@ -70,7 +98,7 @@ struct EditView: View {
                 .disabled(fetching)
                 .help("Search Open Library and pick the right match")
                 Spacer()
-                Button("Cancel") { dismiss() }
+                Button("Cancel") { if dirty { confirmingDiscard = true } else { dismiss() } }
                     .keyboardShortcut(.cancelAction)
                     .disabled(saving)  // the rewrite can't be aborted midway
                 if saving { ProgressView().controlSize(.small) }
@@ -82,6 +110,31 @@ struct EditView: View {
         }
         .padding(Theme.spacing * 1.4)
         .frame(width: 540)
+        .background {
+            // Hidden buttons carry the shortcuts; disabled at either end of the list.
+            Group {
+                Button("Previous Book") { go(-1) }.keyboardShortcut("[", modifiers: .command)
+                    .disabled(neighbor(-1) == nil)
+                Button("Next Book") { go(1) }.keyboardShortcut("]", modifiers: .command)
+                    .disabled(neighbor(1) == nil)
+            }
+            .opacity(0).allowsHitTesting(false)
+            .disabled(saving || title.trimmingCharacters(in: .whitespaces).isEmpty)
+        }
+        .interactiveDismissDisabled(dirty)
+        .confirmationDialog("Discard changes?", isPresented: $confirmingDiscard) {
+            Button("Discard", role: .destructive) { dismiss() }
+            Button("Keep Editing", role: .cancel) {}
+        }
+        .onAppear {
+            focus = initialFocus
+            known = [
+                .author: store.books.flatMap(\.authors),
+                .series: store.books.compactMap(\.series),
+                .publisher: store.books.compactMap(\.publisher),
+                .language: store.books.compactMap(\.language),
+            ].mapValues { Array(Set($0.filter { !$0.isEmpty })).sorted() }
+        }
         .sheet(isPresented: $showingSearch) {
             MetadataSearchView(
                 query: MetadataFetch.initialQuery(isbn: emptyToNil(isbn), title: title, author: firstAuthor)
@@ -89,12 +142,66 @@ struct EditView: View {
                 Task { await apply(result) }
             }
         }
+        .sheet(isPresented: $showingProposal) { proposalSheet }
+    }
+
+    /// Per-field preview of an online result: tick what to keep, then Apply.
+    private var proposalSheet: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Apply Online Result").font(.title3).fontWeight(.semibold)
+            if proposed.isEmpty {
+                Text("Nothing new to apply.").foregroundStyle(Theme.subtle)
+            }
+            ForEach($proposed) { $row in
+                Toggle(isOn: $row.on) {
+                    HStack(alignment: .top, spacing: 10) {
+                        Text(row.label).foregroundStyle(Theme.subtle).frame(width: 80, alignment: .leading)
+                        if let cover = row.cover, let image = NSImage(data: cover) {
+                            Image(nsImage: image).resizable().aspectRatio(contentMode: .fit)
+                                .frame(height: 60).clipShape(RoundedRectangle(cornerRadius: 4))
+                        } else {
+                            VStack(alignment: .leading, spacing: 2) {
+                                if !row.from.isEmpty {
+                                    Text(row.from).foregroundStyle(Theme.subtle).strikethrough().lineLimit(2)
+                                }
+                                Text(row.to).lineLimit(4)
+                            }
+                        }
+                    }
+                }
+            }
+            HStack {
+                Spacer()
+                Button("Cancel") { showingProposal = false }.keyboardShortcut(.cancelAction)
+                Button("Apply") {
+                    proposed.filter(\.on).forEach { $0.apply() }
+                    showingProposal = false
+                }
+                .keyboardShortcut(.defaultAction)
+                .buttonStyle(.borderedProminent)
+                .disabled(!proposed.contains(where: \.on))
+            }
+        }
+        .padding(Theme.spacing * 1.4)
+        .frame(width: 460)
     }
 
     /// Non-empty, trimmed author rows.
     private var parsedAuthors: [String] {
         authors.map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }
+    }
+
+    /// Any field differs from the book, or the cover was changed or removed.
+    private var dirty: Bool {
+        title != book.title || parsedAuthors != book.authors
+            || emptyToNil(series) != emptyToNil(book.series ?? "")
+            || seriesIndex.trimmingCharacters(in: .whitespaces) != (book.seriesIndex.map(Self.formatIndex) ?? "")
+            || emptyToNil(publisher) != emptyToNil(book.publisher ?? "")
+            || emptyToNil(isbn) != emptyToNil(book.isbn ?? "")
+            || emptyToNil(language) != emptyToNil(book.language ?? "")
+            || emptyToNil(descriptionText) != emptyToNil(book.description ?? "")
+            || coverData != nil || removeCover
     }
 
     private var firstAuthor: String { parsedAuthors.first ?? "" }
@@ -204,13 +311,14 @@ struct EditView: View {
 
     private var fields: some View {
         VStack(alignment: .leading, spacing: 10) {
-            field("Title", $title)
+            field("Title", $title, focus: .title)
             VStack(alignment: .leading, spacing: 4) {
                 Text("Authors").font(.caption).foregroundStyle(Theme.subtle)
                 ForEach(authors.indices, id: \.self) { index in
                     HStack(spacing: 6) {
                         TextField("Author", text: $authors[index])
                             .textFieldStyle(.roundedBorder)
+                            .textInputSuggestions { suggestionList(.author, authors[index]) }
                         if authors.count > 1 {
                             Button { authors.remove(at: index) } label: {
                                 Image(systemName: "xmark.circle.fill")
@@ -228,17 +336,18 @@ struct EditView: View {
                 .font(.caption)
             }
             HStack(alignment: .bottom, spacing: 10) {
-                field("Series", $series)
+                field("Series", $series, focus: .series)
                 field("Book #", $seriesIndex, prompt: "e.g. 3").frame(width: 90)
             }
-            field("Publisher", $publisher)
-            field("ISBN", $isbn)
-            field("Language", $language)
+            field("Publisher", $publisher, focus: .publisher)
+            field("ISBN", $isbn, focus: .isbn)
+            field("Language", $language, focus: .language)
             VStack(alignment: .leading, spacing: 4) {
                 Text("Description").font(.caption).foregroundStyle(Theme.subtle)
                 // ponytail: description edits are plain text; renderedDescription handles non-HTML.
                 TextEditor(text: $descriptionText)
                     .font(.callout)
+                    .focused($focus, equals: .description)
                     .frame(height: 90)
                     .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Theme.subtle.opacity(0.3)))
             }
@@ -246,23 +355,29 @@ struct EditView: View {
         .frame(maxWidth: .infinity)
     }
 
-    private func field(_ label: String, _ text: Binding<String>, prompt: String = "") -> some View {
+    private func field(_ label: String, _ text: Binding<String>, prompt: String = "", focus field: Field? = nil) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(label).font(.caption).foregroundStyle(Theme.subtle)
             TextField(prompt, text: text)
                 .textFieldStyle(.roundedBorder)
+                .focused($focus, equals: field)
+                .textInputSuggestions { suggestionList(field, text.wrappedValue) }
         }
+    }
+
+    /// Up to 8 known values starting with `text` (case-insensitive), never the exact current value.
+    @ViewBuilder private func suggestionList(_ field: Field?, _ text: String) -> some View {
+        let typed = text.trimmingCharacters(in: .whitespaces)
+        let matches = typed.isEmpty ? [] : (field.flatMap { known[$0] } ?? [])
+            .filter { $0.lowercased().hasPrefix(typed.lowercased()) && $0 != typed }
+        ForEach(matches.prefix(8), id: \.self) { Text($0).textInputCompletion($0) }
     }
 
     // MARK: Online lookup
 
-    /// Apply a result picked in the search sheet. Only non-empty fields
-    /// overwrite, so nothing the user typed is lost when the source lacks a value.
+    /// Fetch the picked result, then offer each differing field in a preview.
+    /// Empty or unchanged values are skipped, so nothing the user typed is lost.
     private func apply(_ meta: FetchedMetadata) async {
-        if let t = meta.title { title = t }
-        if !meta.authors.isEmpty { authors = meta.authors }
-        if let p = meta.publisher { publisher = p }
-        if let i = meta.isbn { isbn = i }
         fetching = true
         defer { fetching = false }
 
@@ -270,12 +385,31 @@ struct EditView: View {
         // endpoints — fetch them concurrently.
         async let desc = resolvedDescription(meta)
         async let cover = coverBytes(meta)
-        if let d = await desc { descriptionText = d }
-        do {
-            if let data = try await cover { setCover(data) }
-        } catch {
+        let newDesc = await desc
+        var newCover: Data?
+        do { newCover = try await cover } catch {
             self.error = "Couldn't download cover: \(error.localizedDescription)"
         }
+
+        var rows: [Proposed] = []
+        func text(_ label: String, _ new: String?, _ current: String, _ set: @escaping (String) -> Void) {
+            guard let new, !new.isEmpty, new != current else { return }
+            rows.append(Proposed(label: label, from: current, to: new) { set(new) })
+        }
+        text("Title", meta.title, title) { title = $0 }
+        if !meta.authors.isEmpty, meta.authors != parsedAuthors {
+            let authors = meta.authors
+            rows.append(Proposed(label: "Authors", from: parsedAuthors.joined(separator: ", "),
+                                 to: authors.joined(separator: ", ")) { self.authors = authors })
+        }
+        text("Publisher", meta.publisher, publisher) { publisher = $0 }
+        text("ISBN", meta.isbn, isbn) { isbn = $0 }
+        text("Description", newDesc, descriptionText) { descriptionText = $0 }
+        if let data = newCover, data != coverData {
+            rows.append(Proposed(label: "Cover", cover: data) { setCover(data) })
+        }
+        proposed = rows
+        showingProposal = true
     }
 
     /// The description isn't in search results — fetch the work record on pick.
@@ -292,7 +426,14 @@ struct EditView: View {
 
     // MARK: Save
 
-    private func save() {
+    /// Save pending edits, then switch the editor to `next`.
+    private func go(_ delta: Int) {
+        guard let next = neighbor(delta) else { return }
+        if dirty { save(then: next) } else { onOpen(next) }
+    }
+
+    /// Saves and closes, or, with `next`, moves the editor on to that book instead.
+    private func save(then next: Book? = nil) {
         let edit = BookEdit(
             title: title.trimmingCharacters(in: .whitespaces),
             authors: parsedAuthors,
@@ -311,7 +452,7 @@ struct EditView: View {
             do {
                 let saved = try await store.update(book, edit)
                 onSaved(saved)
-                dismiss()
+                if let next { onOpen(next) } else { dismiss() }
             } catch {
                 NSLog("Katalog: save failed for \(book.filePath): \(error)")
                 self.error = "Couldn't save: \(error.localizedDescription)"

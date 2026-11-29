@@ -18,6 +18,9 @@ struct DetailView: View {
     @State private var status: String?
     @State private var hoverSide = 0   // -1 left, 1 right, 0 none
     @State private var editing = false
+    @State private var dropTargeted = false
+    @State private var expanded = false   // description shown in full
+    @State private var editFocus: EditView.Field?
     @State private var confirmingRemoval = false
 
     var body: some View {
@@ -40,13 +43,14 @@ struct DetailView: View {
         .overlay(alignment: .trailing) { navButton(1) }
         .overlay(alignment: .topTrailing) { chrome }
         .contextMenu { menuItems }
-        .onChange(of: book.id) { status = nil }
+        .onChange(of: book.id) { status = nil; expanded = false }
         .task(id: book.id) {
             let id = book.id
             if let updated = try? await store.cachePageCount(book), book.id == id { book = updated }
         }
         .sheet(isPresented: $editing) {
-            EditView(book: book) { book = $0 }
+            EditView(book: book, focus: editFocus, neighbor: neighbor, onOpen: { book = $0 }) { book = $0 }
+                .id(book.id)
         }
         .confirmationDialog("Remove \(book.title)?", isPresented: $confirmingRemoval) {
             Button("Remove", role: .destructive) {
@@ -73,10 +77,20 @@ struct DetailView: View {
 
             if let desc = book.description, !desc.isEmpty {
                 ScrollView {
-                    Text(renderedDescription(desc)).font(.callout).lineSpacing(2).foregroundStyle(Theme.text)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(renderedDescription(desc)).font(.callout).lineSpacing(2).foregroundStyle(Theme.text)
+                            .lineLimit(expanded ? nil : 6)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        // ponytail: character count stands in for "is it actually truncated".
+                        if desc.count > 400 {
+                            Button(expanded ? "Less" : "More") { expanded.toggle() }
+                                .buttonStyle(.plain).font(.callout).foregroundStyle(Theme.accent)
+                        }
+                    }
                 }
-                .frame(maxHeight: 160)
+            } else {
+                placeholder("Add description…", .description)
+                    .font(.callout)
             }
 
             if let status {
@@ -96,7 +110,34 @@ struct DetailView: View {
             .frame(width: Theme.coverWidth, height: Theme.coverHeight)
             .background(Theme.surface)
             .clipShape(RoundedRectangle(cornerRadius: Theme.radius))
+            .overlay(
+                RoundedRectangle(cornerRadius: Theme.radius)
+                    .strokeBorder(dropTargeted ? Theme.accent : .clear, lineWidth: 3)
+            )
             .shadow(color: .black.opacity(0.5), radius: 18, y: 12)
+            .dropDestination(for: URL.self) { urls, _ in
+                guard let url = urls.first, let data = try? Data(contentsOf: url),
+                      NSImage(data: data) != nil else { return false }
+                setCover(data)
+                return true
+            } isTargeted: { dropTargeted = $0 }
+    }
+
+    /// Replace the cover directly, keeping every other field as is.
+    private func setCover(_ data: Data) {
+        let current = book
+        let edit = BookEdit(title: current.title, authors: current.authors, series: current.series,
+                            seriesIndex: current.seriesIndex, publisher: current.publisher,
+                            isbn: current.isbn, language: current.language,
+                            description: current.description, cover: data, removeCover: false)
+        Task {
+            do {
+                let saved = try await store.update(current, edit)
+                if book.id == saved.id { book = saved }
+            } catch {
+                status = "Couldn't set cover: \(error.localizedDescription)"
+            }
+        }
     }
 
     // MARK: Right — title + aligned metadata
@@ -106,14 +147,25 @@ struct DetailView: View {
             Text(book.title)
                 .font(.title2).fontWeight(.semibold).tracking(-0.3)
                 .foregroundStyle(Theme.text)
-            Text(book.authors.joined(separator: ", "))
-                .font(.body).foregroundStyle(Theme.subtle)
+            HStack(spacing: 0) {
+                ForEach(Array(book.authors.enumerated()), id: \.offset) { i, author in
+                    FilterLink(text: author) { filter(author) }
+                    if i < book.authors.count - 1 { Text(", ") }
+                }
+            }
+            .font(.body).foregroundStyle(Theme.subtle)
 
             Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 16, verticalSpacing: 10) {
-                ForEach(metadataRows, id: \.0) { label, value in
+                ForEach(metadataRows, id: \.0) { label, value, field in
                     GridRow {
                         Text(label).foregroundStyle(Theme.subtle)
-                        Text(value).foregroundStyle(Theme.text).textSelection(.enabled)
+                        if value.isEmpty, let field {
+                            placeholder("Add \(label.lowercased())…", field)
+                        } else if label == "Series", let series = book.series {
+                            FilterLink(text: value) { filter(series) }.foregroundStyle(Theme.text)
+                        } else {
+                            Text(value).foregroundStyle(Theme.text).textSelection(.enabled)
+                        }
                     }
                 }
             }
@@ -127,22 +179,38 @@ struct DetailView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    /// Present metadata fields, skipping any that are absent — nil-filtering lives here only.
-    private var metadataRows: [(String, String)] {
-        var rows: [(String, String)] = []
-        if let s = book.series, !s.isEmpty {
-            let pos = book.seriesIndex.map { " #\(EditView.formatIndex($0))" } ?? ""
-            rows.append(("Series", s + pos))
-        }
-        if let p = book.publisher, !p.isEmpty { rows.append(("Publisher", p)) }
-        rows.append(("Format", book.format.uppercased()))
-        if let l = book.language, !l.isEmpty { rows.append(("Language", l)) }
-        if let i = book.isbn, !i.isEmpty { rows.append(("ISBN", i)) }
+    /// Metadata rows; an empty editable value (with its field) renders as an "Add…" placeholder.
+    private var metadataRows: [(String, String, EditView.Field?)] {
+        let pos = book.seriesIndex.map { " #\(EditView.formatIndex($0))" } ?? ""
+        let series = book.series.flatMap { $0.isEmpty ? nil : $0 + pos } ?? ""
         let pageValue = book.pageCount > 0 ? "\(book.pageCount)" :
                         book.pageCount < 0 ? "~\(-book.pageCount)" : ""
-        rows.append(("Pages", pageValue))
-        rows.append(("Added", formattedAdded))
-        return rows
+        return [
+            ("Series", series, .series),
+            ("Publisher", book.publisher ?? "", .publisher),
+            ("Format", book.format.uppercased(), nil),
+            ("Language", book.language ?? "", .language),
+            ("ISBN", book.isbn ?? "", .isbn),
+            ("Pages", pageValue, nil),
+            ("Added", formattedAdded, nil),
+        ]
+    }
+
+    private func placeholder(_ text: String, _ field: EditView.Field) -> some View {
+        Button(text) { edit(field) }
+            .buttonStyle(.plain)
+            .foregroundStyle(Theme.subtle.opacity(0.6))
+    }
+
+    /// Filter the main grid to `query` and close the detail.
+    private func filter(_ query: String) {
+        store.filterRequest = query
+        dismiss()
+    }
+
+    private func edit(_ field: EditView.Field? = nil) {
+        editFocus = field
+        editing = true
     }
 
     private static let isoParser = ISO8601DateFormatter()
@@ -162,9 +230,13 @@ struct DetailView: View {
     /// author boundaries in the order they are displayed.
     private var index: Int? { ordered.firstIndex { $0.id == book.id } }
 
+    private func neighbor(_ delta: Int) -> Book? {
+        guard let i = index, ordered.indices.contains(i + delta) else { return nil }
+        return ordered[i + delta]
+    }
+
     private func step(_ delta: Int) {
-        guard let i = index, ordered.indices.contains(i + delta) else { return }
-        book = ordered[i + delta]
+        if let next = neighbor(delta) { book = next }
     }
 
     /// Prev/next book, docked to the dialog's left (-1) and right (1) edges.
@@ -185,7 +257,7 @@ struct DetailView: View {
         .padding(Theme.spacing)
         .frame(maxHeight: .infinity)   // tall hover strip along the edge
         .contentShape(Rectangle())
-        .opacity(hoverSide == delta ? 1 : 0)
+        .opacity(disabled ? 0 : hoverSide == delta ? 1 : 0.35)
         .animation(.easeInOut(duration: 0.15), value: hoverSide)
         .onHover { hoverSide = $0 ? delta : 0 }
     }
@@ -214,7 +286,7 @@ struct DetailView: View {
     }
 
     @ViewBuilder private var menuItems: some View {
-        Button { editing = true } label: {
+        Button { edit() } label: {
             Label("Edit Metadata…", systemImage: "pencil")
         }
         .keyboardShortcut("e", modifiers: .command)
@@ -299,5 +371,20 @@ struct DetailView: View {
     private func send(to device: Device) {
         do { kindle.send(book, epubPath: try store.transferPath(book), to: device) }
         catch { status = "Failed: \(error.localizedDescription)" }
+    }
+}
+
+/// Text that reads as a link: pointing hand and underline on hover.
+private struct FilterLink: View {
+    let text: String
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(text, action: action)
+            .buttonStyle(.plain)
+            .underline(hovering)
+            .pointerStyle(.link)
+            .onHover { hovering = $0 }
     }
 }
