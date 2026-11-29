@@ -28,7 +28,7 @@ const HTML_PREFIX: &str = concat!(
 /// Convert an epub file to a MOBI6 file on disk.
 pub fn epub_to_mobi(epub_path: &str, out_path: &str) -> Result<(), String> {
     let src = read_epub(Path::new(epub_path))?;
-    let bytes = build_mobi(&src);
+    let bytes = build_mobi(&src)?;
     std::fs::write(out_path, bytes).map_err(|e| format!("write mobi: {e}"))
 }
 
@@ -484,7 +484,7 @@ fn body_inner(html: &str) -> &str {
     }
 }
 
-fn build_mobi(src: &Source) -> Vec<u8> {
+fn build_mobi(src: &Source) -> Result<Vec<u8>, String> {
     // Exact 4096-byte records (filepos = record*4096+rem). Overlap trailing
     // leaked a NUL into Kindle text at every seam (e.g. "in al\\0le"); instead
     // pad so boundaries never split a UTF-8 char, then remap filepos/NCX.
@@ -555,7 +555,11 @@ fn build_mobi(src: &Source) -> Vec<u8> {
     records.push(fcis_record(text_len));
     records.push(vec![0xE9, 0x8E, 0x0D, 0x0A]); // EOF record
 
-    write_pdb(&src.title, &records)
+    // PDB and PalmDOC headers store record counts as u16.
+    if records.len() > usize::from(u16::MAX) {
+        return Err(format!("too many MOBI records: {}", records.len()));
+    }
+    Ok(write_pdb(&src.title, &records))
 }
 
 #[allow(clippy::too_many_arguments)]
