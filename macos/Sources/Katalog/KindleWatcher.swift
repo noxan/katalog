@@ -413,10 +413,10 @@ final class KindleWatcher: NSObject, ObservableObject {
         let part = device.documents.appendingPathComponent(".\(UUID().uuidString).mobi.part")
         do {
             try fm.copyItem(at: src, to: part)
-            if fm.fileExists(atPath: dest.path) {
-                _ = try fm.replaceItemAt(dest, withItemAt: part)
-            } else {
-                try fm.moveItem(at: part, to: dest)
+            // rename(2) overwrites atomically on the Kindle's FAT volume;
+            // replaceItemAt needs a replacement directory FAT may not offer.
+            guard rename(part.path, dest.path) == 0 else {
+                throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
             }
         } catch {
             try? fm.removeItem(at: part)
