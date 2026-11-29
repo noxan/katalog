@@ -736,30 +736,40 @@ struct DetailView: View {
         .environment(\.colorScheme, .dark)
     }
 
+    /// Edit-mode chrome in the read chrome's language: one glass capsule of icons (search, cancel)
+    /// plus an accent-tinted glass circle for Done.
     private func editChrome(_ d: BookDraft) -> some View {
         GlassEffectContainer(spacing: 8) {
             HStack(spacing: 8) {
-                Button { showingSearch = true } label: {
-                    if d.fetching { ProgressView().controlSize(.small) }
-                    else { Label("Search Online", systemImage: "magnifyingglass") }
+                HStack(spacing: 0) {
+                    Button { showingSearch = true } label: {
+                        if d.fetching { ProgressView().controlSize(.small).frame(width: 42, height: 36) }
+                        else { chromeIcon("magnifyingglass") }
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(d.fetching)
+                    .help("Search Open Library and pick the right match")
+                    Button { cancel() } label: { chromeIcon("xmark") }
+                        .buttonStyle(.plain)
+                        .keyboardShortcut(.cancelAction)
+                        .disabled(d.saving)   // the rewrite can't be aborted midway
+                        .help("Cancel")
                 }
-                .buttonStyle(.glass)
-                .disabled(d.fetching)
-                .help("Search Open Library and pick the right match")
-                Button("Cancel") { cancel() }
-                    .buttonStyle(.glass)
-                    .keyboardShortcut(.cancelAction)
-                    .disabled(d.saving)   // the rewrite can't be aborted midway
+                .glassEffect(.regular.interactive(), in: .capsule)
                 Button { done() } label: {
-                    if d.saving { ProgressView().controlSize(.small) } else { Text("Done") }
+                    Group {
+                        if d.saving { ProgressView().controlSize(.small) }
+                        else { Image(systemName: "checkmark").font(.system(size: 14, weight: .semibold)) }
+                    }
+                    .frame(width: 36, height: 36).contentShape(Circle())
                 }
-                .buttonStyle(.glassProminent)
+                .buttonStyle(.plain)
+                .glassEffect(.regular.tint(Theme.accent).interactive(), in: .circle)
                 .keyboardShortcut("s", modifiers: .command)
                 .disabled(!d.canSave)
+                .opacity(d.canSave ? 1 : 0.5)
+                .help("Done (⌘S)")
             }
-            // Capsules at the read chrome's height; the default glass shape is a rounded rect.
-            .buttonBorderShape(.capsule)
-            .controlSize(.large)
         }
         .padding(16)
         .environment(\.colorScheme, .dark)
