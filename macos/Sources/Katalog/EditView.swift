@@ -297,7 +297,7 @@ struct EditView: View {
             title: title.trimmingCharacters(in: .whitespaces),
             authors: parsedAuthors,
             series: emptyToNil(series),
-            seriesIndex: Double(seriesIndex.trimmingCharacters(in: .whitespaces)),
+            seriesIndex: Double(seriesIndex.trimmingCharacters(in: .whitespaces)).flatMap { (0...100_000).contains($0) ? $0 : nil },
             publisher: emptyToNil(publisher),
             isbn: emptyToNil(isbn),
             language: emptyToNil(language),
@@ -321,7 +321,8 @@ struct EditView: View {
 
     /// Show a whole index as "3", a fractional one as "1.5" — no trailing ".0".
     static func formatIndex(_ n: Double) -> String {
-        n == n.rounded() ? String(Int(n)) : String(n)
+        // Int(n) traps on non-finite or huge values from existing rows.
+        n.isFinite && abs(n) < 1e15 && n == n.rounded() ? String(Int(n)) : String(n)
     }
 
     private func emptyToNil(_ s: String) -> String? {

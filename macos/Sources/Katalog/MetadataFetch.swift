@@ -85,11 +85,21 @@ enum MetadataFetch {
 
     /// Download cover image bytes from a URL.
     static func coverData(from url: URL) async throws -> Data? {
-        let (data, resp) = try await URLSession.shared.data(from: url)
-        try check(resp, data)
-        if resp.expectedContentLength > maxCoverBytes || data.count > maxCoverBytes {
-            throw NSError(domain: "MetadataFetch", code: 0,
-                          userInfo: [NSLocalizedDescriptionKey: "Cover image is too large (limit 10 MB)."])
+        let tooLarge = NSError(domain: "MetadataFetch", code: 0,
+                               userInfo: [NSLocalizedDescriptionKey: "Cover image is too large (limit 10 MB)."])
+        let (bytes, resp) = try await URLSession.shared.bytes(from: url)
+        // Report an HTTP error as such, from a bounded snippet of its body.
+        if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            var snippet = Data()
+            for try await byte in bytes.prefix(200) { snippet.append(byte) }
+            try check(resp, snippet)
+        }
+        if resp.expectedContentLength > maxCoverBytes { throw tooLarge }
+        // Stream and stop at the cap so a hostile server can't make us buffer it all.
+        var data = Data()
+        for try await byte in bytes {
+            data.append(byte)
+            if data.count > maxCoverBytes { throw tooLarge }
         }
         return data.isEmpty ? nil : data
     }

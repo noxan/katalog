@@ -87,7 +87,7 @@ fn parse_inner(path: &Path, full: bool) -> Result<ParsedEpub, String> {
                 .refinements()
                 .by_property("group-position")
                 .next()
-                .and_then(|position| position.value().trim().parse().ok());
+                .and_then(|position| parse_index(position.value()));
             (entry.value().to_string(), index)
         })
     });
@@ -96,7 +96,7 @@ fn parse_inner(path: &Path, full: bool) -> Result<ParsedEpub, String> {
         let index = md
             .by_property("calibre:series_index")
             .next()
-            .and_then(|i| i.value().trim().parse().ok());
+            .and_then(|i| parse_index(i.value()));
         (series.unwrap_or_default(), index)
     });
     let series = (!series.is_empty()).then_some(series);
@@ -165,11 +165,20 @@ fn word_count(html: &[u8]) -> usize {
     words
 }
 
+/// Series position from untrusted metadata: drop inf/NaN/absurd values.
+fn parse_index(s: &str) -> Option<f64> {
+    s.trim().parse::<f64>().ok().filter(|n| (0.0..=100_000.0).contains(n))
+}
+
 /// True if `s` is shaped like an ISBN-10 or ISBN-13 (hyphens/spaces ignored).
 /// ponytail: shape check, not checksum — enough to reject the uuid/urn values
 /// that fill most epub `dc:identifier`s. Add a checksum if false matches show up.
 fn looks_like_isbn(s: &str) -> bool {
     let d: String = s.chars().filter(|c| !c.is_whitespace() && *c != '-').collect();
+    // Byte slicing below panics on a multibyte char; real ISBNs are ASCII.
+    if !d.is_ascii() {
+        return false;
+    }
     match d.len() {
         13 => d.bytes().all(|b| b.is_ascii_digit()),
         10 => {
@@ -390,7 +399,7 @@ fn cover_ext(bytes: &[u8]) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::{isbn_from, looks_like_isbn, word_count};
+    use super::{isbn_from, looks_like_isbn, parse_index, word_count};
 
     #[test]
     fn isbn_extracted_from_identifier_forms() {
@@ -410,6 +419,14 @@ mod tests {
     }
 
     #[test]
+    fn index_bounds() {
+        assert_eq!(parse_index(" 2.5 "), Some(2.5));
+        for bad in ["inf", "NaN", "1e300", "-1"] {
+            assert_eq!(parse_index(bad), None);
+        }
+    }
+
+    #[test]
     fn isbn_shape() {
         // Real ISBNs (with and without hyphens, ISBN-10 X check digit).
         assert!(looks_like_isbn("978-0-307-95154-0"));
@@ -420,5 +437,6 @@ mod tests {
         assert!(!looks_like_isbn("urn:uuid:735093b7-c3c4-4d73-8a0f-96f1750d1140"));
         assert!(!looks_like_isbn(""));
         assert!(!looks_like_isbn("12345"));
+        assert!(!looks_like_isbn("12345678é"));
     }
 }
