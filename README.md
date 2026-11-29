@@ -15,7 +15,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/images/library.png" alt="Katalog library grid with covers and series numbers">
+  <img src="docs/images/library.png" alt="Katalog library grid with public-domain classics from Project Gutenberg">
 </p>
 
 ## Why Katalog
