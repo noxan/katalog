@@ -106,6 +106,9 @@ pub struct Library {
     /// can't pick the same free path or interleave a move with an edit.
     /// Separate from `conn`, which stays short-held for plain reads.
     write: Mutex<()>,
+    /// `library.lock` next to the db: the same serialization across processes
+    /// (the app and the MCP server both mutate rows and epub files).
+    lock_file: fs::File,
     books_dir: PathBuf,
     covers_dir: PathBuf,
 }
@@ -160,6 +163,7 @@ impl Library {
         Ok(Arc::new(Library {
             conn: Mutex::new(conn),
             write: Mutex::new(()),
+            lock_file: open_lock_file(&db_path)?,
             books_dir,
             covers_dir,
         }))
@@ -779,8 +783,12 @@ impl Library {
             .ok_or_else(|| KatalogError::Message("book vanished after insert".into()))
     }
 
-    fn write_lock(&self) -> std::sync::MutexGuard<'_, ()> {
-        self.write.lock().unwrap_or_else(|e| e.into_inner())
+    /// Thread mutex first, then the cross-process file lock, always in that order.
+    fn write_lock(&self) -> WriteGuard<'_> {
+        let _thread = self.write.lock().unwrap_or_else(|e| e.into_inner());
+        // Blocks until the other process lets go; the OS drops it if we die.
+        let _ = self.lock_file.lock();
+        WriteGuard { _thread, file: &self.lock_file }
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Connection> {
@@ -825,6 +833,27 @@ impl Library {
             dir = d.parent().map(Path::to_path_buf);
         }
     }
+}
+
+/// Holds both write locks; the file lock is released before the mutex.
+struct WriteGuard<'a> {
+    _thread: std::sync::MutexGuard<'a, ()>,
+    file: &'a fs::File,
+}
+
+impl Drop for WriteGuard<'_> {
+    fn drop(&mut self) {
+        let _ = self.file.unlock();
+    }
+}
+
+fn open_lock_file(db_path: &str) -> Result<fs::File, KatalogError> {
+    let dir = Path::new(db_path).parent().unwrap_or(Path::new("."));
+    Ok(fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join("library.lock"))?)
 }
 
 const SELECT: &str = "SELECT id, title, authors, series, cover_path, file_path, \
