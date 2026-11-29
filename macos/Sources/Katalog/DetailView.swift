@@ -9,14 +9,15 @@ struct DetailView: View {
     /// The library in display order, owned by ContentView so it is sorted once, not per render.
     let ordered: [Book]
 
-    init(book: Book, ordered: [Book]) {
+    init(book: Book, ordered: [Book], onClose: @escaping () -> Void) {
         _book = State(initialValue: book)
         self.ordered = ordered
+        self.onClose = onClose
     }
     @EnvironmentObject var kindle: KindleWatcher
-    @Environment(\.dismiss) private var dismiss
+    /// Closes the card; the owner removes it from the window.
+    var onClose: () -> Void = {}
     @State private var status: String?
-    @State private var hoverSide = 0   // -1 left, 1 right, 0 none
     @State private var editing = false
     @State private var dropTargeted = false
     @State private var expanded = false   // description shown in full
@@ -25,20 +26,20 @@ struct DetailView: View {
     @State private var heroTint = Self.neutralHero
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: 0) {
-                hero
-                lower
+        GeometryReader { geo in
+            HStack(spacing: 0) {
+                navButton(-1).frame(width: Self.gutter)
+                card
+                    .frame(width: min(860, geo.size.width - 2 * Self.gutter), height: geo.size.height - 40)
+                navButton(1).frame(width: Self.gutter)
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .background(Theme.bg)
-        .frame(width: 760, height: 640)
-        // ponytail: nav/chrome float over the sheet (fixed while scrolling); nav is centered on a nominal hero height.
-        .overlay(alignment: .topLeading) { navButton(-1).frame(height: 380) }
-        .overlay(alignment: .topTrailing) { navButton(1).frame(height: 380) }
-        .overlay(alignment: .topLeading) { closeButton }
-        .overlay(alignment: .topTrailing) { chrome }
         .contextMenu { menuItems }
+        // ⌘E / ⇧⌘R / ⌘⌫ come from the app's Book menu, which posts these.
+        .onReceive(NotificationCenter.default.publisher(for: .editCurrentBook)) { _ in edit() }
+        .onReceive(NotificationCenter.default.publisher(for: .revealCurrentBook)) { _ in reveal() }
+        .onReceive(NotificationCenter.default.publisher(for: .removeCurrentBook)) { _ in confirmingRemoval = true }
         .onChange(of: book.id) { status = nil; expanded = false }
         .task(id: book.coverPath) {
             let path = book.coverPath
@@ -56,7 +57,7 @@ struct DetailView: View {
         .confirmationDialog("Remove \(book.title)?", isPresented: $confirmingRemoval) {
             Button("Remove", role: .destructive) {
                 store.remove(book)
-                dismiss()
+                onClose()
             }
             Button("Cancel", role: .cancel) {}
         } message: {
@@ -64,6 +65,24 @@ struct DetailView: View {
                  ? "The book will be moved to the Trash."
                  : "The book will be removed from the library. The file stays where it is.")
         }
+    }
+
+    private static let gutter: CGFloat = 72
+
+    /// The book page itself: hero + description in one scrolling rounded card.
+    private var card: some View {
+        ScrollView {
+            VStack(spacing: 0) {
+                hero
+                lower
+            }
+        }
+        .background(Theme.bg)
+        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .shadow(color: .black.opacity(0.35), radius: 30, y: 10)
+        // ponytail: chrome floats over the card (fixed while scrolling).
+        .overlay(alignment: .topLeading) { closeButton }
+        .overlay(alignment: .topTrailing) { chrome }
     }
 
     private static let neutralHero = Color(white: 0.22)
@@ -221,9 +240,7 @@ struct DetailView: View {
             }
             .font(.subheadline)
             Spacer(minLength: 12)
-            Button {
-                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: book.filePath)])
-            } label: { Text("Show in Finder ›") }
+            Button { reveal() } label: { Text("Show in Finder ›") }
                 .buttonStyle(.plain).font(.subheadline).pointerStyle(.link)
         }
         .card()
@@ -251,7 +268,11 @@ struct DetailView: View {
     /// Filter the main grid to `query` and close the detail.
     private func filter(_ query: String) {
         store.filterRequest = query
-        dismiss()
+        onClose()
+    }
+
+    private func reveal() {
+        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: book.filePath)])
     }
 
     private func edit(_ field: EditView.Field? = nil) {
@@ -285,30 +306,26 @@ struct DetailView: View {
         if let next = neighbor(delta) { book = next }
     }
 
-    /// Prev/next book, docked to the dialog's left (-1) and right (1) edges.
+    /// Prev/next book, floating in the gutter left (-1) and right (1) of the card.
     private func navButton(_ delta: Int) -> some View {
         let i = index
         let disabled = delta < 0 ? (i ?? 0) <= 0
                                  : i.map { $0 >= ordered.count - 1 } ?? true
         return Button { step(delta) } label: {
-            Image(systemName: delta < 0 ? "chevron.compact.left" : "chevron.compact.right")
+            Image(systemName: delta < 0 ? "chevron.left" : "chevron.right")
+                .font(.system(size: 16, weight: .semibold))
         }
-        .buttonStyle(.plain)
-        .font(.system(size: 40, weight: .ultraLight))
-        .foregroundStyle(.white)
+        .buttonStyle(.glass)
+        .buttonBorderShape(.circle)
+        .controlSize(.large)
         .keyboardShortcut(delta < 0 ? .leftArrow : .rightArrow, modifiers: [])
         .disabled(disabled)
+        .opacity(disabled ? 0 : 1)
         .help(delta < 0 ? "Previous book" : "Next book")
-        .padding(.horizontal, 12)
-        .frame(maxHeight: .infinity)   // tall hover strip along the edge
-        .contentShape(Rectangle())
-        .opacity(disabled ? 0 : hoverSide == delta ? 1 : 0.35)
-        .animation(.easeInOut(duration: 0.15), value: hoverSide)
-        .onHover { hoverSide = $0 ? delta : 0 }
     }
 
     private var closeButton: some View {
-        Button { dismiss() } label: {
+        Button { onClose() } label: {
             Image(systemName: "xmark").font(.system(size: 12, weight: .bold))
                 .frame(width: 30, height: 30)
                 .background(.white.opacity(0.15), in: Circle())
@@ -344,20 +361,15 @@ struct DetailView: View {
         Button { edit() } label: {
             Label("Edit Metadata…", systemImage: "pencil")
         }
-        .keyboardShortcut("e", modifiers: .command)
-        Button {
-            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: book.filePath)])
-        } label: {
+        Button { reveal() } label: {
             Label("Show in Finder", systemImage: "folder")
         }
-        .keyboardShortcut("r", modifiers: [.command, .shift])
         Divider()
         Button(role: .destructive) {
             confirmingRemoval = true
         } label: {
             Label("Remove…", systemImage: "trash")
         }
-        .keyboardShortcut(.delete, modifiers: .command)
     }
 
     // MARK: Transfer

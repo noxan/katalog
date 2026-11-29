@@ -5,12 +5,11 @@ import KatalogCore
 
 private let epubType = UTType(filenameExtension: "epub") ?? .data
 
-/// The single modal a book cell can open — detail or metadata editor.
+/// The metadata editor modal a book menu can open.
 private enum BookSheet: Identifiable {
-    case detail(Book), edit(Book)
+    case edit(Book)
     var id: String {
         switch self {
-        case .detail(let b): return "detail-\(b.id)"
         case .edit(let b): return "edit-\(b.id)"
         }
     }
@@ -30,6 +29,9 @@ struct ContentView: View {
     // One sheet route: stacking two .sheet(item:) on the same view leaves the
     // second binding stuck after first dismiss, so a second edit won't open.
     @State private var sheet: BookSheet?
+    /// The book open in the in-window detail card (over the blurred grid).
+    @State private var detail: Book?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var prompts: [DuplicatePrompt] = []
     @State private var pendingRemoval: Book?
     @State private var searchText = ""
@@ -48,11 +50,11 @@ struct ContentView: View {
 
     private let columns = [GridItem(.adaptive(minimum: Theme.coverWidth), spacing: Theme.spacing)]
 
-    var body: some View {
+    @ViewBuilder private var mainContent: some View {
         Group {
             if reviewing {
                 ReviewView(model: review, store: store,
-                           onOpen: { sheet = .detail($0) }, onEdit: { sheet = .edit($0) })
+                           onOpen: { detail = $0 }, onEdit: { sheet = .edit($0) })
             } else if store.books.isEmpty {
                 // Keep the welcome view outside ScrollView: a scroll view gives
                 // its content no finite height, so vertical spacers collapse and
@@ -62,6 +64,27 @@ struct ContentView: View {
                 libraryGrid
             }
         }
+    }
+
+    private func detailOverlay(_ book: Book) -> some View {
+        ZStack {
+            Rectangle().fill(.black.opacity(0.3))
+                .contentShape(Rectangle())
+                .onTapGesture { detail = nil }
+            DetailView(book: book, ordered: ordered) { detail = nil }
+                .id(book.id)
+        }
+        .transition(reduceMotion ? .opacity : .scale(scale: 0.96).combined(with: .opacity))
+    }
+
+    var body: some View {
+        ZStack {
+            mainContent
+                .blur(radius: detail == nil ? 0 : 24)
+                .allowsHitTesting(detail == nil)
+            if let book = detail { detailOverlay(book) }
+        }
+        .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: detail != nil)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Theme.bg)
         .alert("Library folder unavailable",
@@ -129,15 +152,12 @@ struct ContentView: View {
             Task { await store.importRestoredBooks() }
         }
         .onReceive(NotificationCenter.default.publisher(for: .importBooks)) { _ in importing = true }
-        .onReceive(NotificationCenter.default.publisher(for: .editCurrentBook)) { _ in
-            if case .detail(let book) = sheet { sheet = .edit(book) }
-        }
         .onReceive(NotificationCenter.default.publisher(for: .revealCurrentBook)) { _ in
-            guard let book = currentBook else { return }
+            guard detail == nil, let book = currentBook else { return }
             NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: book.filePath)])
         }
         .onReceive(NotificationCenter.default.publisher(for: .removeCurrentBook)) { _ in
-            guard let book = currentBook else { return }
+            guard detail == nil, let book = currentBook else { return }
             pendingRemoval = book
         }
         .fileImporter(isPresented: $importing, allowedContentTypes: [epubType, .folder],
@@ -151,7 +171,6 @@ struct ContentView: View {
         }
         .sheet(item: $sheet) { route in
             switch route {
-            case .detail(let book): DetailView(book: book, ordered: ordered)
             case .edit(let book): EditView(book: book) { _ in }
             }
         }
@@ -177,6 +196,7 @@ struct ContentView: View {
             Button("Remove", role: .destructive) {
                 guard let book = pendingRemoval else { return }
                 sheet = nil
+                detail = nil
                 store.remove(book)
                 pendingRemoval = nil
             }
@@ -199,7 +219,7 @@ struct ContentView: View {
                 } else {
                     LazyVGrid(columns: columns, spacing: Theme.spacing) {
                         ForEach(books) { book in
-                            Button { sheet = .detail(book) } label: {
+                            Button { detail = book } label: {
                                 BookCell(book: book, onDevice: kindle.onDevice(book), style: gridStyle,
                                          highlighted: book.id == highlightedBook)
                             }
@@ -304,10 +324,9 @@ struct ContentView: View {
     }
 
     private var currentBook: Book? {
-        switch sheet {
-        case .detail(let book), .edit(let book): return book
-        case nil: return nil
-        }
+        if let detail { return detail }
+        if case .edit(let book) = sheet { return book }
+        return nil
     }
 
     /// Apply the user's decision to the current duplicate — or, with
