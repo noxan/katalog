@@ -18,6 +18,7 @@ struct DetailView: View {
     @State private var status: String?
     @State private var hoverSide = 0   // -1 left, 1 right, 0 none
     @State private var editing = false
+    @State private var expanded = false   // description shown in full
     @State private var editFocus: EditView.Field?
     @State private var confirmingRemoval = false
 
@@ -41,7 +42,7 @@ struct DetailView: View {
         .overlay(alignment: .trailing) { navButton(1) }
         .overlay(alignment: .topTrailing) { chrome }
         .contextMenu { menuItems }
-        .onChange(of: book.id) { status = nil }
+        .onChange(of: book.id) { status = nil; expanded = false }
         .task(id: book.id) {
             let id = book.id
             if let updated = try? await store.cachePageCount(book), book.id == id { book = updated }
@@ -74,10 +75,17 @@ struct DetailView: View {
 
             if let desc = book.description, !desc.isEmpty {
                 ScrollView {
-                    Text(renderedDescription(desc)).font(.callout).lineSpacing(2).foregroundStyle(Theme.text)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(renderedDescription(desc)).font(.callout).lineSpacing(2).foregroundStyle(Theme.text)
+                            .lineLimit(expanded ? nil : 6)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        // ponytail: character count stands in for "is it actually truncated".
+                        if desc.count > 400 {
+                            Button(expanded ? "Less" : "More") { expanded.toggle() }
+                                .buttonStyle(.plain).font(.callout).foregroundStyle(Theme.accent)
+                        }
+                    }
                 }
-                .frame(maxHeight: 160)
             } else {
                 placeholder("Add description…", .description)
                     .font(.callout)
@@ -216,7 +224,7 @@ struct DetailView: View {
         .padding(Theme.spacing)
         .frame(maxHeight: .infinity)   // tall hover strip along the edge
         .contentShape(Rectangle())
-        .opacity(hoverSide == delta ? 1 : 0)
+        .opacity(disabled ? 0 : hoverSide == delta ? 1 : 0.35)
         .animation(.easeInOut(duration: 0.15), value: hoverSide)
         .onHover { hoverSide = $0 ? delta : 0 }
     }
