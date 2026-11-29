@@ -131,14 +131,21 @@ enum SeriesMatch {
         book.authors.filter { $0.caseInsensitiveCompare("Unknown") != .orderedSame && !$0.isEmpty }
     }
 
+    /// The family name of "Frank Herbert", "Herbert, Frank" or "Martin Luther King Jr.".
+    static func familyName(_ author: String) -> String {
+        let name = author.components(separatedBy: ",").first ?? author
+        var words = name.split(separator: " ").map(String.init)
+        while words.count > 1, ["jr", "sr", "ii", "iii", "iv"].contains(key(words.last!)) { words.removeLast() }
+        return (words.last ?? "").filter { $0.isLetter || $0 == "'" }
+    }
+
     /// The searches for a book, in order: a title in any series, then the title
     /// by its author, which also tells a standalone work from one not on record.
     /// `title` is the book's title without any series part.
     static func queries(for book: Book, title: String) -> [String] {
         let title = title.map { $0 == "\"" || $0 == "\\" ? " " : $0 }
         let quoted = "\"\(String(title).trimmingCharacters(in: .whitespaces))\""
-        guard !key(quoted).isEmpty, let surname = authors(of: book).first?
-            .split(separator: " ").last.map(String.init).map({ $0.filter { $0.isLetter || $0 == "'" } }),
+        guard !key(quoted).isEmpty, let surname = authors(of: book).first.map(familyName),
               !surname.isEmpty else { return [] }
         return ["\(quoted) haswbstatement:P179", "\(quoted) \(surname) haswbstatement:P50"]
     }
