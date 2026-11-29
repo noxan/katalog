@@ -560,16 +560,23 @@ fn series_found(books: &[Book], online: &[OnlineSeries]) -> Vec<ReviewSuggestion
     }
     groups
         .into_iter()
-        .map(|(qid, (chosen, mut items))| {
+        .filter_map(|(qid, (chosen, mut items))| {
             // The spelling the library already uses, then the series' own names.
             let own = in_library(chosen)
                 .and_then(|key| rank(library[&key].iter().map(|(n, b)| (*n, b.len()))).into_iter().next());
-            let mut options: Vec<String> =
-                own.into_iter().chain(chosen.preferred.iter().cloned()).collect();
+            // A series without an English or book-language name still has one.
+            let fallback = chosen.names.iter().find(|n| !n.trim().is_empty()).cloned();
+            let mut options: Vec<String> = own
+                .into_iter()
+                .chain(chosen.preferred.iter().cloned())
+                .chain(fallback.filter(|_| chosen.preferred.is_empty()))
+                .filter(|o| !o.trim().is_empty())
+                .collect();
             let mut seen = Vec::new();
             options.retain(|o| !seen.contains(o) && { seen.push(o.clone()); true });
             items.sort_by(|a, b| a.new_index.partial_cmp(&b.new_index).unwrap_or(std::cmp::Ordering::Equal));
-            ReviewSuggestion { key: format!("found:{qid}"), kind: ReviewKind::SeriesFound, options, items }
+            (!options.is_empty())
+                .then(|| ReviewSuggestion { key: format!("found:{qid}"), kind: ReviewKind::SeriesFound, options, items })
         })
         .collect()
 }
@@ -992,6 +999,15 @@ mod tests {
         let mut b = book(1, "Saga Vol. 1", &["Brian K. Vaughan"], Some("Other"));
         b.series_index = Some(3.0);
         assert!(of(ReviewKind::SeriesInTitle, &[b]).is_empty());
+    }
+
+    #[test]
+    fn a_found_series_without_preferred_names_still_offers_one() {
+        let books = [book(1, "Moon Over Soho", &["Ben Aaronovitch"], None)];
+        let mut o = online(1, &[("Q1", &["Rivers of London"], Some(2.0))]);
+        o.series[0].preferred.clear();
+        let found = suggest_with(&books, &[o], &[]);
+        assert_eq!(found[0].options, ["Rivers of London"]);
     }
 
     #[test]
