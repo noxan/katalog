@@ -309,6 +309,10 @@ struct DetailView: View {
                     Image(systemName: "chevron.right").font(.caption.weight(.semibold)).padding(.leading, 4)
                 }
                 .font(.title3).foregroundStyle(.white.opacity(0.85))
+                if !heroFacts.isEmpty {
+                    Text(heroFacts.joined(separator: " · "))
+                        .font(.subheadline).foregroundStyle(.white.opacity(0.65))
+                }
                 transferSection.padding(.top, 16)
             }
             if let message = draft?.error ?? status {
@@ -473,6 +477,17 @@ struct DetailView: View {
         }
     }
 
+    /// The at-a-glance line under the authors, Apple Books style: format, length, language, publisher.
+    private var heroFacts: [String] {
+        var facts = [book.format.uppercased()]
+        if book.pageCount != 0 { facts.append("\(pagesText) pages") }
+        if let code = book.language, !code.isEmpty {
+            facts.append(Locale.current.localizedString(forLanguageCode: code) ?? code)
+        }
+        if let p = book.publisher, !p.isEmpty { facts.append(p) }
+        return facts
+    }
+
     private var pagesText: String {
         book.pageCount > 0 ? "\(book.pageCount)" : book.pageCount < 0 ? "~\(-book.pageCount)" : "—"
     }
@@ -580,7 +595,7 @@ struct DetailView: View {
                                  : i.map { $0 >= ordered.count - 1 } ?? true
         return Button { go(delta) } label: {
             ChevronShape()
-                .stroke(.white.opacity(hoverSide == delta ? 0.9 : 0.45),
+                .stroke(Color.gray.opacity(hoverSide == delta ? 1 : 0.6),
                         style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
                 .frame(width: 14, height: 44)
                 .scaleEffect(x: delta < 0 ? -1 : 1)
@@ -794,8 +809,8 @@ private struct ChevronShape: Shape {
     func path(in r: CGRect) -> Path {
         var p = Path()
         p.move(to: CGPoint(x: r.minX, y: r.minY))
-        p.addQuadCurve(to: CGPoint(x: r.maxX, y: r.midY), control: CGPoint(x: r.midX * 0.9, y: r.height * 0.3))
-        p.addQuadCurve(to: CGPoint(x: r.minX, y: r.maxY), control: CGPoint(x: r.midX * 0.9, y: r.height * 0.7))
+        p.addLine(to: CGPoint(x: r.maxX, y: r.midY))
+        p.addLine(to: CGPoint(x: r.minX, y: r.maxY))
         return p
     }
 }
