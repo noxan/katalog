@@ -94,10 +94,11 @@ extension ReviewSuggestion {
 
     /// The number the book gets in `series`: its own when the series stays,
     /// otherwise the new one: a number belongs to the series it was written for.
+    /// A book without a series has no number of its own (Calibre writes 1.0).
     private static func index(_ book: Book, into series: String?, _ new: Double?) -> Double? {
         let old = (book.series ?? "").trimmingCharacters(in: .whitespaces)
-        let same = old.isEmpty || old.caseInsensitiveCompare(series ?? "") == .orderedSame
-        return same ? book.seriesIndex ?? new : new
+        if old.isEmpty { return new }
+        return old.caseInsensitiveCompare(series ?? "") == .orderedSame ? book.seriesIndex ?? new : new
     }
 
     private static func seriesLabel(_ name: String?, _ index: Double?) -> String {

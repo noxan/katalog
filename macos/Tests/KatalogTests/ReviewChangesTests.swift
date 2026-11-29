@@ -68,3 +68,14 @@ private func item(_ title: String? = nil, index: Double? = nil) -> ReviewItem {
     let sibling = ReviewSuggestion(key: "sibling:x", kind: .seriesSibling, options: ["Dune"], items: [item()])
     #expect(sibling.edit(for: item(), book: book(series: "Other"), keep: "Dune") == nil)
 }
+
+@Test func aStrayNumberWithoutASeriesGivesWayToTheNewOne() throws {
+    // Calibre writes 1.0 for books without a series.
+    let stray = book(title: "Dune Messiah", series: nil, index: 1)
+    let found = ReviewSuggestion(key: "found:Q1", kind: .seriesFound, options: ["Dune"], items: [item(index: 2)])
+    #expect(try #require(found.edit(for: item(index: 2), book: stray, keep: "Dune")).seriesIndex == 2)
+    let title = ReviewSuggestion(key: "title:x", kind: .seriesInTitle, options: ["Dune"], items: [item("Dune Messiah", index: 2)])
+    #expect(try #require(title.edit(for: item("Dune Messiah", index: 2), book: stray, keep: "Dune")).seriesIndex == 2)
+    let sibling = ReviewSuggestion(key: "sibling:x", kind: .seriesSibling, options: ["Dune"], items: [item()])
+    #expect(try #require(sibling.edit(for: item(), book: stray, keep: "Dune")).seriesIndex == nil)
+}
