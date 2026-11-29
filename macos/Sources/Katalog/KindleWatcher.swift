@@ -39,7 +39,7 @@ private func deviceSanitize(_ s: String) -> String {
     return trimmed.isEmpty ? "_" : String(trimmed.prefix(120))
 }
 
-/// Watches mounted volumes for Kindles (a volume with a `documents/` folder).
+/// Watches mounted volumes for Kindles (a volume with `documents/` and `system/` folders).
 /// Detection + copy live here — inherently platform-specific, so Foundation
 /// owns them; the core just hands us the validated source path.
 final class KindleWatcher: NSObject, ObservableObject {
@@ -50,11 +50,15 @@ final class KindleWatcher: NSObject, ObservableObject {
     @Published private(set) var deviceKeys: Set<String> = []
     /// True while the background key-scan of a connected device is in flight.
     @Published private(set) var scanning = false
-    /// Completed and total files in the current scan. Keys are published as
-    /// each file completes, so matches appear before this reaches the total.
+    /// Completed and total files in the current scan. Keys are published in
+    /// batches (every ~50 files or ~0.3 s), so matches appear before this
+    /// reaches the total.
     @Published private(set) var scanProgress: (done: Int, total: Int) = (0, 0)
     /// A new scan invalidates callbacks from an older mount notification.
     private var scanGeneration = UUID()
+    /// Keys removed from the device since the current scan began (main only).
+    /// A later batch of that scan may still carry them from a stale parse.
+    private var removedThisScan: Set<String> = []
     /// In-flight send/remove operations. Owned here (not by the book detail
     /// view) so they keep running — and stay visible in the status bar — after
     /// the detail page closes. This small array is the whole "job system": a
@@ -111,12 +115,16 @@ final class KindleWatcher: NSObject, ObservableObject {
     func rescan() {
         let fm = FileManager.default
         let vols = fm.mountedVolumeURLs(
-            includingResourceValuesForKeys: nil, options: [.skipHiddenVolumes]
+            includingResourceValuesForKeys: [.volumeIsLocalKey], options: [.skipHiddenVolumes]
         ) ?? []
         // Bookmarks resolved before a reconnect can still reference the previous
         // mount instance. Always discover and scan through the fresh mount URL.
-        devices = vols.filter(isKindle).map(Device.init(volume:))
+        // Stat only local volumes: a hung network mount would block the main thread.
+        devices = vols.filter {
+            (try? $0.resourceValues(forKeys: [.volumeIsLocalKey]))?.volumeIsLocal == true && isKindle($0)
+        }.map(Device.init(volume:))
         scanGeneration = UUID()
+        removedThisScan = []
         let generation = scanGeneration
         Self.log.info("rescan: mounted=\(vols.count) kindles=\(self.devices.count)")
         guard !devices.isEmpty else {
@@ -134,6 +142,7 @@ final class KindleWatcher: NSObject, ObservableObject {
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { return }
+            for device in devices { self.removeOrphanParts(in: device.documents) }
             let scans = devices.map { ($0, self.bookFiles(in: $0.documents)) }
             let total = scans.reduce(0) { $0 + $1.1.count }
             Self.log.info("rescan: ebook files=\(total)")
@@ -145,22 +154,33 @@ final class KindleWatcher: NSObject, ObservableObject {
             }
             guard total > 0 else { return }
             var done = 0
+            var pending = Set<String>()
+            var sinceFlush = 0
+            var lastFlush = Date()
+            // Coalesce main-queue hops: one per ~50 files or ~0.3 s, plus a final flush.
+            func flush() {
+                let batch = pending, currentDone = done
+                pending = []; sinceFlush = 0; lastFlush = Date()
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.scanGeneration == generation else {
+                        Self.log.info("scan result ignored as stale")
+                        return
+                    }
+                    self.deviceKeys.formUnion(batch.subtracting(self.removedThisScan))
+                    self.scanProgress = (currentDone, total)
+                    if currentDone == total {
+                        self.scanning = false
+                        Self.log.info("scan complete: files=\(total) unique keys=\(self.deviceKeys.count)")
+                    }
+                }
+            }
             for (device, files) in scans {
                 self.scanKeys(device, files: files) { keys in
                     done += 1
-                    let currentDone = done
-                    DispatchQueue.main.async { [weak self] in
-                        guard let self, self.scanGeneration == generation else {
-                            Self.log.info("scan result ignored as stale")
-                            return
-                        }
-                        self.deviceKeys.formUnion(keys)
-                        self.scanProgress = (currentDone, total)
-                        if currentDone == total {
-                            self.scanning = false
-                            Self.log.info("scan complete: files=\(total) unique keys=\(self.deviceKeys.count)")
-                        }
-                    }
+                    sinceFlush += 1
+                    pending.formUnion(keys)
+                    if sinceFlush >= 50 || done == total
+                        || Date().timeIntervalSince(lastFlush) >= 0.3 { flush() }
                 }
             }
         }
@@ -209,6 +229,7 @@ final class KindleWatcher: NSObject, ObservableObject {
         var fresh: [String: CacheEntry] = [:]
         var dirty = false
         var changesSinceSave = 0
+        var lastSave = Date()
         var cacheHits = 0
         var parsed = 0
         var failures = 0
@@ -220,7 +241,12 @@ final class KindleWatcher: NSObject, ObservableObject {
             // files this scan never listed (still present on disk), else the
             // rewrite from `fresh` would drop them.
             indexLock.lock(); defer { indexLock.unlock() }
+            // Scanned files not yet processed keep their old entry, so an
+            // interrupted scan doesn't discard the cache for the rest.
             var merged = fresh
+            for (key, entry) in old where merged[key] == nil && scanned.contains(key) {
+                merged[key] = entry
+            }
             for (key, entry) in loadIndex(dev)
             where merged[key] == nil && !scanned.contains(key)
                 && FileManager.default.fileExists(
@@ -257,15 +283,30 @@ final class KindleWatcher: NSObject, ObservableObject {
             fresh[key] = entry
             publish(Set(entry.keys))
 
-            // Preserve useful work during a first scan rather than waiting for
-            // every MOBI parser invocation to finish.
-            if changesSinceSave >= 10 {
+            // Preserve useful work during a first scan, but each save rewrites
+            // the whole index over USB, so checkpoint sparingly.
+            if changesSinceSave >= 200
+                || (changesSinceSave > 0 && Date().timeIntervalSince(lastSave) >= 10) {
                 save()
                 changesSinceSave = 0
+                lastSave = Date()
             }
         }
         if dirty || fresh.count != old.count { save() }
         Self.log.info("key scan finished: cache hits=\(cacheHits) parsed=\(parsed) failures=\(failures)")
+    }
+
+    /// Delete `.<uuid>.mobi.part` files an unplug mid-send left behind; only
+    /// those, never other hidden files.
+    private func removeOrphanParts(in root: URL) {
+        guard let names = try? FileManager.default.contentsOfDirectory(atPath: root.path) else { return }
+        for name in names where name.hasPrefix(".") && name.hasSuffix(".mobi.part") {
+            let url = root.appendingPathComponent(name)
+            // A rescan can run mid-send; leave recent parts to their copy.
+            let mtime = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+            guard let mtime, mtime < Date().addingTimeInterval(-3600) else { continue }
+            try? FileManager.default.removeItem(at: url)
+        }
     }
 
     private static let ebookExts: Set<String> = ["epub", "mobi", "azw", "azw3", "prc", "kfx"]
@@ -306,7 +347,13 @@ final class KindleWatcher: NSObject, ObservableObject {
     }
 
     private func isKindle(_ vol: URL) -> Bool {
-        vol.lastPathComponent.lowercased().contains("kindle")
+        // Structural, not by name: a renamed Kindle still has both folders.
+        let fm = FileManager.default
+        func isDir(_ name: String) -> Bool {
+            var d: ObjCBool = false
+            return fm.fileExists(atPath: vol.appendingPathComponent(name).path, isDirectory: &d) && d.boolValue
+        }
+        return isDir("documents") && isDir("system")
     }
 
     @MainActor private func requestAccess(to device: Device) -> Device? {
@@ -351,14 +398,14 @@ final class KindleWatcher: NSObject, ObservableObject {
         lastFailure = nil
         jobs.append(job)
         Task.detached { [weak self] in
+            let tmp = FileManager.default.temporaryDirectory
+                .appendingPathComponent(UUID().uuidString).appendingPathExtension("mobi")
+            defer { try? FileManager.default.removeItem(at: tmp) }
             do {
-                let tmp = FileManager.default.temporaryDirectory
-                    .appendingPathComponent(UUID().uuidString).appendingPathExtension("mobi")
                 try convertEpubToMobi(epubPath: epubPath, outPath: tmp.path)
                 try await self?.withAccess(to: device) {
                     try self?.performTransfer(book, from: tmp.path, to: $0)
                 }
-                try? FileManager.default.removeItem(at: tmp)
                 await self?.finish(job, error: nil)
             } catch { await self?.finish(job, error: error.localizedDescription) }
         }
@@ -391,8 +438,27 @@ final class KindleWatcher: NSObject, ObservableObject {
         let fm = FileManager.default
         let src = URL(fileURLWithPath: srcPath)
         let dest = device.documents.appendingPathComponent(book.deviceFilename)
-        if fm.fileExists(atPath: dest.path) { try fm.removeItem(at: dest) }
-        try fm.copyItem(at: src, to: dest)
+        // Copy to a hidden temp name first (the scanner skips dotfiles), then swap
+        // it in, so an unplug or full disk mid-copy never costs the existing copy.
+        let part = device.documents.appendingPathComponent(".\(UUID().uuidString).mobi.part")
+        do {
+            try fm.copyItem(at: src, to: part)
+            // rename(2) overwrites atomically on the Kindle's FAT volume;
+            // replaceItemAt needs a replacement directory FAT may not offer.
+            guard rename(part.path, dest.path) == 0 else {
+                throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+            }
+        } catch {
+            try? fm.removeItem(at: part)
+            let e = error as NSError
+            if e.domain == NSPOSIXErrorDomain && e.code == Int(ENOSPC)
+                || (e.userInfo[NSUnderlyingErrorKey] as? NSError).map({
+                    $0.domain == NSPOSIXErrorDomain && $0.code == Int(ENOSPC) }) == true {
+                throw NSError(domain: "Katalog", code: 2, userInfo: [NSLocalizedDescriptionKey:
+                    "Not enough space on the Kindle to replace this book; free up space or remove it first."])
+            }
+            throw error
+        }
         // Record the file we just wrote in the on-device index so the next
         // reconnect reuses its keys instead of re-parsing it. Keys come from
         // fileKeys (the same primitive scanKeys uses), so this entry is
@@ -432,10 +498,18 @@ final class KindleWatcher: NSObject, ObservableObject {
         var skipped = false
         for file in bookFiles(in: device.documents) {
             let key = lpath(file, on: device)
-            // Match against cached keys — parsing every file here is what made
-            // remove slow (it re-read all books to find the one to delete). Fall
-            // back to a parse only for a file the index doesn't know yet.
-            let fileK = Set(index[key]?.keys ?? (try? fileKeys(path: file.path)) ?? [])
+            // The cache only nominates candidates (parsing every file made remove
+            // slow). A stale or forged entry must not delete a different book, so
+            // re-derive keys from the live file and apply the match rule to those.
+            // Trust the entry only while size and mtime still match the file.
+            let vals = try? file.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
+            let size = Int64(vals?.fileSize ?? 0)
+            let mtime = Int64(vals?.contentModificationDate?.timeIntervalSince1970 ?? 0)
+            let fresh = index[key].flatMap { $0.size == size && $0.mtime == mtime ? $0 : nil }
+            let cached = Set(fresh?.keys ?? [])
+            guard cached.isEmpty ? true : !cached.isDisjoint(with: keys) else { continue }
+            guard let live = try? fileKeys(path: file.path) else { continue }
+            let fileK = Set(live)
             guard !fileK.isDisjoint(with: keys) else { continue }
             let sharesISBN = fileK.intersection(keys).contains { $0.hasPrefix("isbn:") }
             if !sharesISBN && file.lastPathComponent != book.deviceFilename {
@@ -466,7 +540,12 @@ final class KindleWatcher: NSObject, ObservableObject {
         // would need per-device key sets; mount/unmount rescan rebuilds the union.
         // Callers run this off the main thread (the scan is slow I/O), so hop back
         // to update the @Published set.
-        if !removedKeys.isEmpty { DispatchQueue.main.async { self.deviceKeys.subtract(keys) } }
+        if !removedKeys.isEmpty {
+            DispatchQueue.main.async {
+                self.removedThisScan.formUnion(keys)
+                self.deviceKeys.subtract(keys)
+            }
+        }
         else if skipped {
             throw NSError(domain: "Katalog", code: 1, userInfo: [NSLocalizedDescriptionKey:
                 "Found a book with this title on the device, but couldn't confirm it is the same book. Remove it in Finder."])

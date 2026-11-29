@@ -549,7 +549,7 @@ pub fn file_keys(path: String) -> Result<Vec<String>, KatalogError> {
         // device is untrusted, so guard against a parser panic and fall back.
         "mobi" | "azw" | "azw3" | "prc" => {
             let parsed = std::panic::catch_unwind(|| {
-                let m = mobi::Mobi::from_path(&p).ok()?;
+                let m = mobi::MobiMetadata::from_path(&p).ok()?;
                 Some(matching::keys_for(&m.title(), m.isbn().as_deref()))
             })
             .ok()
@@ -573,7 +573,7 @@ pub fn file_authors(path: String) -> Vec<String> {
     match ext.as_str() {
         "epub" => epub::parse_metadata(&p).map(|m| m.authors).unwrap_or_default(),
         "mobi" | "azw" | "azw3" | "prc" => std::panic::catch_unwind(|| {
-            mobi::Mobi::from_path(&p).ok().and_then(|m| m.author())
+            mobi::MobiMetadata::from_path(&p).ok().and_then(|m| m.author())
         })
         .ok()
         .flatten()
