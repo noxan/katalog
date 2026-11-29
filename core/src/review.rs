@@ -639,8 +639,8 @@ const JUNK_SERIES: [&str; 21] = [
 ];
 
 /// Words that name an imprint's line, not a story ("SF Masterworks", "Penguin Classics").
-const IMPRINT_WORDS: [&str; 7] =
-    ["masterworks", "classics", "press", "publishing", "verlag", "editions", "imprint"];
+const IMPRINT_WORDS: [&str; 9] =
+    ["masterworks", "classics", "press", "publishing", "verlag", "editions", "imprint", "library", "edition"];
 
 fn words(text: &str) -> Vec<String> {
     text.to_lowercase()
