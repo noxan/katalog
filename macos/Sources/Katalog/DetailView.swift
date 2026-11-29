@@ -749,6 +749,9 @@ struct DetailView: View {
                 .keyboardShortcut("s", modifiers: .command)
                 .disabled(!d.canSave)
             }
+            // Capsules at the read chrome's height; the default glass shape is a rounded rect.
+            .buttonBorderShape(.capsule)
+            .controlSize(.large)
         }
         .padding(16)
         .environment(\.colorScheme, .dark)
