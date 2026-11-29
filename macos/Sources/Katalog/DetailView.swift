@@ -568,9 +568,13 @@ struct DetailView: View {
     }
 
     private var closeButton: some View {
-        Button { onClose() } label: { chromeIcon("xmark") }
-            .buttonStyle(.glass)
-            .buttonBorderShape(.circle)
+        // Plain button in a glass circle: `.buttonStyle(.glass)` pads the label and came out oversized.
+        Button { onClose() } label: {
+            Image(systemName: "xmark").font(.system(size: 14, weight: .semibold))
+                .frame(width: 36, height: 36).contentShape(Circle())
+        }
+            .buttonStyle(.plain)
+            .glassEffect(.regular.interactive(), in: .circle)
             .keyboardShortcut(.cancelAction)
             .help("Close")
             .padding(16)
