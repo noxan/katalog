@@ -245,3 +245,24 @@ fn backfill_fills_empty_columns_once_and_keeps_existing_values() {
 
     assert_eq!(lib.backfill_from_files().unwrap(), 0, "runs once");
 }
+
+#[test]
+fn backfill_retries_only_failed_files_after_relaunch() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("library.db").display().to_string();
+    let books = tmp.path().join("books").display().to_string();
+    let lib = katalog::Library::open(db.clone(), books.clone()).unwrap();
+    let good = lib.import(fixture(), true, false).unwrap();
+    let broken = lib.import(fixture(), true, false).unwrap();
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    conn.execute_batch("UPDATE books SET page_count = NULL; PRAGMA user_version = 1;").unwrap();
+    std::fs::write(&broken.file_path, []).unwrap();
+    assert_eq!(lib.backfill_from_files().unwrap(), 1);
+    assert_eq!(lib.get(good.id).unwrap().unwrap().page_count, good.page_count);
+    drop(lib);
+    std::fs::copy(fixture(), &broken.file_path).unwrap();
+    let lib = katalog::Library::open(db, books).unwrap();
+    assert_eq!(lib.backfill_from_files().unwrap(), 1);
+    assert_eq!(lib.get(broken.id).unwrap().unwrap().page_count, broken.page_count);
+    assert_eq!(lib.backfill_from_files().unwrap(), 0);
+}

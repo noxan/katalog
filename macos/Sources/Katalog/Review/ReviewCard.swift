@@ -50,7 +50,7 @@ struct ReviewCard: View {
             }
             // The same rows as every other card, with the values coming from
             // the online match instead of from the rest of the library.
-            let found = model.candidates(for: book.id, in: suggestion)
+            let found = model.candidates(for: book, in: suggestion)
             let index = matchChoice[book.id] ?? 0
             let match = found.indices.contains(index) ? found[index] : found.first
             return Row(book: book, changes: match.map { Self.changes(for: book, from: $0) } ?? [],
@@ -175,6 +175,7 @@ struct ReviewCard: View {
                 ? "Series name in the title · sets the series and shortens the title of \(books(changed))"
                 : "Series name in the title · shortens the title of \(books(changed)); the series is already set"
         case .missingIdentity, .missingCover:
+            if changed == 0 { return "Find a title or author on Open Library." }
             return "Found on Open Library · sets title and author of \(changed) of \(books(total)) and fills empty fields"
         }
     }
@@ -217,7 +218,7 @@ struct ReviewCard: View {
             let waiting = all.filter { model.lookups[$0.id] == nil }.count
             Text(suggestion.kind != .missingIdentity
                  ? "\(rest) other book\(rest == 1 ? " already uses" : "s already use") this name."
-                 : waiting > 0 ? "Still looking up \(waiting) more."
+                 : waiting > 0 ? "\(waiting) awaiting lookup."
                  : "\(rest) other book\(rest == 1 ? " has" : "s have") no match on Open Library.")
                 .font(.system(size: 11)).foregroundStyle(Theme.subtle)
         }
@@ -284,7 +285,7 @@ struct ReviewCard: View {
         if change.alreadySet {
             // An image inside Text takes the text's font, so the checkmark
             // matches the line's size and weight.
-            return Text("already set ") + Text(Image(systemName: "checkmark"))
+            return Text("already set \(Image(systemName: "checkmark"))")
         }
         return Text(change.from == "None" ? "added" : "was \(change.from)")
     }

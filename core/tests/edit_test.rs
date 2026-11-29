@@ -448,3 +448,17 @@ fn update_writes_isbn_into_epub() {
         assert_eq!(parsed_isbn(&b), Some(original.clone()));
     }
 }
+
+#[test]
+fn update_rejects_a_missing_referenced_file_before_changing_the_index() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = lib_in(tmp.path());
+    let src = tmp.path().join("external.epub");
+    std::fs::copy(fixture_str(), &src).unwrap();
+    let book = lib.import(src.display().to_string(), false, false).unwrap();
+    std::fs::remove_file(src).unwrap();
+    let mut edit = edit_from(&book);
+    edit.title = "Changed".into();
+    assert!(lib.update(book.id, edit).is_err());
+    assert_eq!(lib.get(book.id).unwrap().unwrap().title, book.title);
+}

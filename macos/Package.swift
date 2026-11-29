@@ -20,6 +20,7 @@ let package = Package(
             dependencies: ["KatalogCore"],
             path: "Sources/Katalog"
         ),
+        .testTarget(name: "KatalogTests", dependencies: ["Katalog", "KatalogCore"]),
     ],
     // Stay on Swift 5 semantics — no strict-concurrency churn for this MVP.
     swiftLanguageModes: [.v5]

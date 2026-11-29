@@ -54,6 +54,13 @@ struct ReviewView: View {
             let books = Dictionary(uniqueKeysWithValues: store.books.map { ($0.id, $0) })
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 12) {
+                    if open.contains(where: \.isMissing) {
+                        Button(model.lookingUp ? "Searching Open Library…" : "Search Open Library for Incomplete Books") {
+                            Task { await model.lookUp(in: store) }
+                        }
+                        .disabled(model.lookingUp)
+                        .help("Search by ISBN, title, or author for the incomplete books in Review.")
+                    }
                     ForEach(Self.sections, id: \.title) { section in
                         let group = open.filter { section.kinds.contains($0.kind) }
                         if !group.isEmpty {
@@ -63,14 +70,17 @@ struct ReviewView: View {
                                 .textCase(.uppercase)
                                 .padding(.top, 8)
                             ForEach(group) { suggestion in
-                                switch suggestion.kind {
-                                case .missingCover:
-                                    CoverLookupCard(suggestion: suggestion, books: books, model: model,
-                                                    store: store, onEdit: onEdit)
-                                default:
-                                    ReviewCard(suggestion: suggestion, books: books, model: model,
-                                               store: store, onOpen: onOpen)
+                                Group {
+                                    switch suggestion.kind {
+                                    case .missingCover:
+                                        CoverLookupCard(suggestion: suggestion, books: books, model: model,
+                                                        store: store, onEdit: onEdit)
+                                    default:
+                                        ReviewCard(suggestion: suggestion, books: books, model: model,
+                                                   store: store, onOpen: onOpen)
+                                    }
                                 }
+                                .disabled(!model.progress.isEmpty)
                             }
                         }
                     }

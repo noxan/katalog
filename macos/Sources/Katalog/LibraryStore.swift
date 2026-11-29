@@ -121,17 +121,25 @@ final class LibraryStore: ObservableObject {
         }
     }
 
-    init() {
+    convenience init() {
         let d = UserDefaults.standard
         // A resolved bookmark wins over the stored path: it follows the folder
         // if the user moved or renamed it, and it opens sandbox access.
         let dir = Bookmark.resolve(key: Self.bookmarkKey)?.path
             ?? d.string(forKey: "booksDir") ?? Self.defaultBooksDir
         Bookmark.resolveAll(key: Self.formerDirsKey)
-        booksDir = dir
-        copyOnImport = d.object(forKey: "copyOnImport") as? Bool ?? true
-        keepOrganized = d.object(forKey: "keepOrganized") as? Bool ?? true
-        (lib, openError) = Self.open(booksDir: dir)
+        let (library, error) = Self.open(booksDir: dir)
+        self.init(library: library, booksDir: dir,
+                  copyOnImport: d.object(forKey: "copyOnImport") as? Bool ?? true,
+                  keepOrganized: d.object(forKey: "keepOrganized") as? Bool ?? true)
+        openError = error
+    }
+
+    init(library: Library, booksDir: String, copyOnImport: Bool, keepOrganized: Bool) {
+        self.lib = library
+        self.booksDir = booksDir
+        self.copyOnImport = copyOnImport
+        self.keepOrganized = keepOrganized
         refresh()
         // One-time fill of fields older imports never read from their files.
         Task { [lib] in
@@ -362,6 +370,11 @@ final class LibraryStore: ObservableObject {
             return !candidates.isEmpty
         }.value
         if imported { refresh() }
+    }
+
+    func book(id: Int64) throws -> Book {
+        guard let book = try lib.get(id: id) else { throw CocoaError(.fileNoSuchFile) }
+        return book
     }
 
     /// Apply edited metadata (index + epub file + optional cover). Throws the

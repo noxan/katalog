@@ -13,7 +13,7 @@ struct CoverLookupCard: View {
 
     var body: some View {
         if let book = suggestion.items.first.flatMap({ books[$0.bookId] }) {
-            let found = model.candidates(for: book.id, in: suggestion)
+            let found = model.candidates(for: book, in: suggestion)
             let match = found.indices.contains(picked) ? found[picked] : found.first
             VStack(alignment: .leading, spacing: 12) {
                 HStack(alignment: .top, spacing: 14) {
@@ -47,12 +47,17 @@ struct CoverLookupCard: View {
                                 .padding(.top, 6)
                             Text(match.detail).font(.system(size: 11)).foregroundStyle(Theme.subtle)
                         }
+                        if match == nil, let result = model.lookups[book.id] {
+                            Text(result.failed ? "Lookup failed. Try searching again." : "No matching cover found.")
+                                .font(.system(size: 11)).foregroundStyle(Theme.subtle)
+                        }
                         if found.count > 1 {
                             Text("The searches disagree. Choose a cover.")
                                 .font(.system(size: 11)).foregroundStyle(Theme.subtle)
                         }
                     }
                     Spacer(minLength: 0)
+                    if match == nil { Button("Edit…") { onEdit(book) } }
                     LookupActions(suggestion: suggestion, model: model, label: "Use Cover",
                                   enabled: match != nil) {
                         if let match { await model.apply(suggestion, picks: [(book, match)], store: store) }

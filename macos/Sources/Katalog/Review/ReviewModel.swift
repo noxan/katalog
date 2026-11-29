@@ -20,7 +20,7 @@ final class ReviewModel: ObservableObject {
     /// No entry yet means the book is still waiting to be looked up.
     @Published private(set) var lookups: [Int64: LookupResult] = [:]
     private let cache = LookupCache(root: LibraryStore.appRoot)
-    private var lookupTask: Task<Void, Never>?
+    @Published private(set) var lookingUp = false
 
     private static let skippedKey = "reviewSkipped"
 
@@ -28,21 +28,18 @@ final class ReviewModel: ObservableObject {
         skipped = Set(UserDefaults.standard.stringArray(forKey: Self.skippedKey) ?? [])
     }
 
-    /// Suggestions worth showing: not skipped, and a coverless book only once
-    /// a cover was found for it — a card with nothing to offer is noise.
     var open: [ReviewSuggestion] {
         suggestions.filter { suggestion in
             !skipped.contains(suggestion.key)
                 && !suggestion.items.allSatisfy { isSkipped($0.bookId, in: suggestion) }
-                && (suggestion.kind != .missingCover
-                    || suggestion.items.contains { !candidates(for: $0.bookId, in: suggestion).isEmpty })
         }
     }
 
     /// The matches a suggestion can use for a book: a cover suggestion needs
     /// one that actually has a cover.
-    func candidates(for bookID: Int64, in suggestion: ReviewSuggestion) -> [LookupCandidate] {
-        let all = lookups[bookID]?.candidates ?? []
+    func candidates(for book: Book, in suggestion: ReviewSuggestion) -> [LookupCandidate] {
+        guard let result = lookups[book.id], result.queries == ReviewLookup.queries(for: book).map(\.query) else { return [] }
+        let all = result.candidates
         return suggestion.kind == .missingCover ? all.filter { $0.coverPath != nil } : all
     }
 
@@ -50,28 +47,22 @@ final class ReviewModel: ObservableObject {
         // A card being applied settles the list itself, in one step.
         guard progress.isEmpty else { return }
         let fresh = await store.reviewSuggestions()
+        guard !Task.isCancelled, progress.isEmpty else { return }
         withAnimation(Self.settle) { suggestions = fresh }
-        lookUp(in: store)
     }
 
-    /// Look up the incomplete books online, one at a time, in the background.
-    /// Restarted whenever the library changes; answers already cached cost nothing.
-    private func lookUp(in store: LibraryStore) {
-        let ids = Set(suggestions.filter { $0.isMissing && !skipped.contains($0.key) }
-            .flatMap { $0.items.map(\.bookId) })
-        let books = store.books.filter { ids.contains($0.id) }
-        let cache = self.cache
-        lookupTask?.cancel()
-        lookupTask = Task { [weak self] in
-            for book in books {
-                guard let self, !Task.isCancelled else { return }
-                let queries = ReviewLookup.queries(for: book).map(\.query)
-                if let have = self.lookups[book.id], have.queries == queries, !have.failed { continue }
-                let result = await ReviewLookup.find(book, cache: cache)
-                guard !Task.isCancelled else { return }
-                withAnimation(Self.settle) { self.lookups[book.id] = result }
-                if result.failed { return }  // offline: stop, try again on the next refresh
-            }
+    func lookUp(in store: LibraryStore) async {
+        guard !lookingUp else { return }
+        lookingUp = true
+        defer { lookingUp = false }
+        let ids = Set(open.filter(\.isMissing).flatMap { suggestion in
+            suggestion.items.map(\.bookId).filter { !isSkipped($0, in: suggestion) }
+        })
+        for book in store.books where ids.contains(book.id) {
+            let result = await ReviewLookup.find(book, cache: cache)
+            guard !Task.isCancelled else { return }
+            withAnimation(Self.settle) { lookups[book.id] = result }
+            if result.failed { return }
         }
     }
 
@@ -96,36 +87,41 @@ final class ReviewModel: ObservableObject {
     /// `only` limits it to one book of the group.
     func apply(_ suggestion: ReviewSuggestion, keep: String, only: Int64? = nil,
                store: LibraryStore) async {
-        let books = Dictionary(uniqueKeysWithValues: store.books.map { ($0.id, $0) })
-        let edits = suggestion.items.compactMap { item -> (Book, BookEdit)? in
-            guard only == nil || only == item.bookId, !isSkipped(item.bookId, in: suggestion),
-                  let book = books[item.bookId],
-                  let edit = suggestion.edit(for: item, book: book, keep: keep) else { return nil }
-            return (book, edit)
+        let jobs = suggestion.items.filter { item in
+            (only == nil || only == item.bookId) && !isSkipped(item.bookId, in: suggestion)
+        }.map { item in
+            (item.bookId, { (book: Book) async -> BookEdit? in suggestion.edit(for: item, book: book, keep: keep) })
         }
-        await save(suggestion.key, edits.map { pair in (pair.0, { pair.1 }) }, store: store)
+        await save(suggestion.key, jobs, store: store)
     }
 
-    /// Apply the chosen online matches of an Incomplete card.
     func apply(_ suggestion: ReviewSuggestion, picks: [(book: Book, match: LookupCandidate)],
                store: LibraryStore) async {
-        let kind = suggestion.kind
         await save(suggestion.key, picks.map { pick in
-            (pick.book, { await ReviewLookup.edit(for: pick.book, from: pick.match, kind: kind) })
+            (pick.book.id, { book in
+                guard ReviewLookup.queries(for: book).map(\.query) == self.lookups[book.id]?.queries else { return nil }
+                return await ReviewLookup.edit(for: book, from: pick.match, kind: suggestion.kind)
+            })
         }, store: store)
     }
 
-    private func save(_ key: String, _ jobs: [(book: Book, edit: () async -> BookEdit)],
+    private func save(_ key: String, _ jobs: [(Int64, (Book) async -> BookEdit?)],
                       store: LibraryStore) async {
+        guard progress.isEmpty, !jobs.isEmpty else { return }
+        progress[key] = (0, jobs.count)
         failures[key] = nil
         var failed: [String] = []
-        for (done, (book, edit)) in jobs.enumerated() {
+        for (done, job) in jobs.enumerated() {
+            let (id, makeEdit) = job
             progress[key] = (done, jobs.count)
             do {
-                _ = try await store.update(book, await edit(), refresh: false)
+                let book = try store.book(id: id)
+                if let edit = await makeEdit(book) {
+                    _ = try await store.update(book, edit, refresh: false)
+                }
             } catch {
-                NSLog("Katalog: review edit failed for \(book.filePath): \(error)")
-                failed.append("\(book.title): \(error.localizedDescription)")
+                let title = store.books.first { $0.id == id }?.title ?? "Book #\(id)"
+                failed.append("\(title): \(error.localizedDescription)")
             }
         }
         let fresh = await store.reviewSuggestions()

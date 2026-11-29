@@ -215,27 +215,26 @@ impl Library {
     /// that are still empty. Never overwrites a value. Returns rows touched;
     /// 0 once done. Slow on first run (page counts), so call off the main thread.
     pub fn backfill_from_files(&self) -> Result<u32, KatalogError> {
-        // ponytail: user_version marks the pass done; bump BACKFILL when the
-        // parser learns a new field and old rows should pick it up.
-        const BACKFILL: i64 = 1;
         let rows: Vec<(i64, String, Option<String>, i64)> = {
-            let conn = self.lock();
-            let done: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-            if done >= BACKFILL {
-                return Ok(0);
+            let mut conn = self.lock();
+            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let version: i64 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+            if version < 2 {
+                // Earlier versions had no record of which files failed to parse.
+                tx.execute_batch("ALTER TABLE books ADD COLUMN backfill_pending INTEGER NOT NULL DEFAULT 0;
+                                  UPDATE books SET backfill_pending = 1;
+                                  PRAGMA user_version = 2;")?;
             }
-            let mut stmt =
-                conn.prepare("SELECT id, file_path, isbn, COALESCE(page_count, 0) FROM books")?;
+            tx.commit()?;
+            let mut stmt = conn.prepare(
+                "SELECT id, file_path, isbn, COALESCE(page_count, 0) FROM books WHERE backfill_pending = 1",
+            )?;
             let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
             rows.collect::<Result<_, _>>()?
         };
-        let (mut touched, mut unreachable) = (0, false);
+        let mut touched = 0;
         for (id, path, isbn, pages) in rows {
             let path = Path::new(&path);
-            if !path.exists() {
-                unreachable = true; // unplugged drive: retry on a later launch
-                continue;
-            }
             // The lock is not held while parsing, so the UI stays responsive.
             let parsed = if pages == 0 { epub::parse(path) } else { epub::parse_metadata(path) };
             let Ok(meta) = parsed else { continue };
@@ -245,24 +244,21 @@ impl Library {
                 Some(old) => epub::isbn_from(old).or(meta.isbn),
                 None => isbn.clone(),
             };
-            self.lock().execute(
+            touched += self.lock().execute(
                 "UPDATE books SET
+                    backfill_pending = 0,
                     publisher    = COALESCE(NULLIF(publisher, ''), ?1),
                     description  = COALESCE(NULLIF(description, ''), ?2),
                     series       = COALESCE(NULLIF(series, ''), ?3),
                     series_index = CASE WHEN NULLIF(series, '') IS NULL THEN ?4 ELSE series_index END,
                     page_count   = CASE WHEN COALESCE(page_count, 0) = 0 THEN ?5 ELSE page_count END,
                     isbn         = CASE WHEN isbn IS ?6 THEN ?7 ELSE isbn END
-                 WHERE id = ?8",
+                 WHERE id = ?8 AND file_path = ?9 AND backfill_pending = 1",
                 rusqlite::params![
                     meta.publisher, meta.description, meta.series, meta.series_index,
-                    meta.page_count, isbn, fixed, id
+                    meta.page_count, isbn, fixed, id, path.to_string_lossy()
                 ],
-            )?;
-            touched += 1;
-        }
-        if !unreachable {
-            self.lock().execute_batch(&format!("PRAGMA user_version = {BACKFILL}"))?;
+            )? as u32;
         }
         Ok(touched)
     }
@@ -399,7 +395,7 @@ impl Library {
         }
 
         // 2. Write metadata (and any new cover) back into the epub itself.
-        if book.format == "epub" && file_path.exists() {
+        if book.format == "epub" {
             epub::write_metadata(&file_path, &epub::EpubEdit {
                 title: &edit.title,
                 authors: &authors,
