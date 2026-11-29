@@ -20,6 +20,10 @@ struct ContentView: View {
     @State private var detail: Book?
     @State private var detailEditing = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    // Where the card grows from: the last pointer-down in the grid, as a unit point of the window.
+    @State private var tapPoint: CGPoint?
+    @State private var openAnchor = UnitPoint.center
+    @State private var windowSize = CGSize.zero
     @State private var prompts: [DuplicatePrompt] = []
     @State private var pendingRemoval: Book?
     @State private var searchText = ""
@@ -61,7 +65,7 @@ struct ContentView: View {
     private func detailOverlay(_ book: Book) -> some View {
         DetailView(book: book, ordered: ordered, startEditing: detailEditing) { detail = nil }
             .id(book.id)
-            .transition(reduceMotion ? .opacity : .scale(scale: 0.96).combined(with: .opacity))
+            .transition(reduceMotion ? .opacity : .scale(scale: 0.15, anchor: openAnchor).combined(with: .opacity))
     }
 
     var body: some View {
@@ -71,7 +75,9 @@ struct ContentView: View {
                 .allowsHitTesting(detail == nil)
             if let book = detail { detailOverlay(book) }
         }
-        .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: detail != nil)
+        .animation(reduceMotion ? .easeInOut(duration: 0.2) : .spring(duration: 0.45, bounce: 0.15), value: detail != nil)
+        .coordinateSpace(name: "library")
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { windowSize = $0 }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Theme.bg)
         .alert("Library folder unavailable",
@@ -210,6 +216,9 @@ struct ContentView: View {
                         }
                     }
                     .padding(Theme.spacing)
+                    .simultaneousGesture(
+                        DragGesture(minimumDistance: 0, coordinateSpace: .named("library"))
+                            .onChanged { tapPoint = $0.location })
                 }
             }
             .onChange(of: target, initial: true) {
@@ -306,6 +315,8 @@ struct ContentView: View {
 
     private func open(_ book: Book, editing: Bool = false) {
         detailEditing = editing
+        openAnchor = tapPoint.map { UnitPoint(x: $0.x / max(windowSize.width, 1), y: $0.y / max(windowSize.height, 1)) } ?? .center
+        tapPoint = nil
         detail = book
     }
 
