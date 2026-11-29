@@ -36,6 +36,10 @@ struct ContentView: View {
     /// result until its inputs actually change.
     @State private var ordered: [Book] = []
 
+    #if DEBUG
+    private static var debugOpened = false
+    #endif
+
     private let columns = [GridItem(.adaptive(minimum: Theme.coverWidth), spacing: Theme.spacing)]
 
     @ViewBuilder private var mainContent: some View {
@@ -86,6 +90,14 @@ struct ContentView: View {
         .onChange(of: OrderKey(books: store.books, sort: sortOrder, group: grouping),
                   initial: true) {
             ordered = grouping.sorted(store.books, by: sortOrder)
+            #if DEBUG
+            // Screenshot aid: open the first book on launch (-KatalogOpenFirstBook [-KatalogEdit]).
+            if detail == nil, !Self.debugOpened, CommandLine.arguments.contains("-KatalogOpenFirstBook"),
+               let first = ordered.first {
+                Self.debugOpened = true
+                open(first, editing: CommandLine.arguments.contains("-KatalogEdit"))
+            }
+            #endif
         }
         .dropDestination(for: URL.self) { urls, _ in
             // Enumerate off-main: big folders would freeze the UI.
