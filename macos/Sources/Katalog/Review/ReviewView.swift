@@ -11,7 +11,7 @@ struct ReviewToggle: View {
 
     var body: some View {
         let open = model.open.count
-        Toggle(isOn: $isOn.animation()) {
+        Toggle(isOn: $isOn)   // instant, like macOS page switches {
             Image(systemName: "checklist")
                 .overlay(alignment: .topTrailing) {
                     if open > 0 && !isOn {
