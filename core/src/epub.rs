@@ -87,7 +87,7 @@ fn parse_inner(path: &Path, full: bool) -> Result<ParsedEpub, String> {
                 .refinements()
                 .by_property("group-position")
                 .next()
-                .and_then(|position| position.value().trim().parse().ok());
+                .and_then(|position| parse_index(position.value()));
             (entry.value().to_string(), index)
         })
     });
@@ -96,7 +96,7 @@ fn parse_inner(path: &Path, full: bool) -> Result<ParsedEpub, String> {
         let index = md
             .by_property("calibre:series_index")
             .next()
-            .and_then(|i| i.value().trim().parse().ok());
+            .and_then(|i| parse_index(i.value()));
         (series.unwrap_or_default(), index)
     });
     let series = (!series.is_empty()).then_some(series);
@@ -168,6 +168,11 @@ fn word_count(html: &[u8]) -> usize {
 /// True if `s` is shaped like an ISBN-10 or ISBN-13 (hyphens/spaces ignored).
 /// ponytail: shape check, not checksum — enough to reject the uuid/urn values
 /// that fill most epub `dc:identifier`s. Add a checksum if false matches show up.
+/// Series position from untrusted metadata: drop inf/NaN/absurd values.
+fn parse_index(s: &str) -> Option<f64> {
+    s.trim().parse::<f64>().ok().filter(|n| (0.0..=100_000.0).contains(n))
+}
+
 fn looks_like_isbn(s: &str) -> bool {
     let d: String = s.chars().filter(|c| !c.is_whitespace() && *c != '-').collect();
     // Byte slicing below panics on a multibyte char; real ISBNs are ASCII.
@@ -390,6 +395,14 @@ mod tests {
     fn counts_visible_words() {
         assert_eq!(word_count(b"<p>Hello <em>world</em>&nbsp;again.</p>"), 3);
         assert_eq!(word_count("<p>café au lait</p>".as_bytes()), 3);
+    }
+
+    #[test]
+    fn index_bounds() {
+        assert_eq!(parse_index(" 2.5 "), Some(2.5));
+        for bad in ["inf", "NaN", "1e300", "-1"] {
+            assert_eq!(parse_index(bad), None);
+        }
     }
 
     #[test]
