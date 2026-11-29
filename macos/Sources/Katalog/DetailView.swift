@@ -123,6 +123,7 @@ struct DetailView: View {
             } else {
                 placeholder("Add description…", .description)
             }
+            information.padding(.top, 20)
         }
         .padding(32)
         .frame(maxWidth: .infinity, minHeight: 200, alignment: .topLeading)
@@ -166,7 +167,7 @@ struct DetailView: View {
         }
     }
 
-    // MARK: Right — series, title, authors, cards
+    // MARK: Right — series, title, authors, transfer
 
     private var rightColumn: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -182,15 +183,10 @@ struct DetailView: View {
                 }
                 .font(.title3).foregroundStyle(.white.opacity(0.85))
             }
-            let meta = [book.language, book.publisher].compactMap { $0 }.filter { !$0.isEmpty }
-            if !meta.isEmpty {
-                Text(meta.joined(separator: " • ")).font(.subheadline).foregroundStyle(.white.opacity(0.7))
-            }
-            formatCard.padding(.top, 12)
+            transferSection.padding(.top, 16)
             if let status {
                 Text(status).font(.caption).foregroundStyle(.white.opacity(0.7))
             }
-            detailsCard
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -211,52 +207,76 @@ struct DetailView: View {
         Text(text).font(.caption.weight(.semibold)).tracking(1).underline()
     }
 
-    private var formatCard: some View {
-        HStack {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(book.format.uppercased()).font(.headline)
-                Text(["Added \(formattedAdded)", pagesText].compactMap { $0 }.joined(separator: " • "))
-                    .font(.subheadline).foregroundStyle(.white.opacity(0.7))
-            }
-            Spacer(minLength: 12)
-            transferSection
-        }
-        .card()
-    }
+    // MARK: Information — label-over-value cells, three per row
 
-    private var detailsCard: some View {
-        HStack(alignment: .top) {
-            Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 16, verticalSpacing: 6) {
-                ForEach(detailRows, id: \.0) { label, value, field in
-                    GridRow {
-                        Text(label).foregroundStyle(.white.opacity(0.6))
-                        if value.isEmpty {
-                            placeholder("Add \(label.lowercased())…", field)
-                        } else {
-                            Text(value).textSelection(.enabled)
+    private var information: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Information").font(.system(size: 20, weight: .semibold, design: .serif))
+            VStack(spacing: 0) {
+                infoRow {
+                    infoCell("Format", first: true) { Text(book.format.uppercased()) }
+                    infoCell("Pages") { Text(pagesText) }
+                    infoCell("Added") { Text(formattedAdded) }
+                }
+                Divider()
+                infoRow {
+                    editableCell("Language", book.language, .language, first: true)
+                    editableCell("Publisher", book.publisher, .publisher)
+                    editableCell("ISBN", book.isbn, .isbn)
+                }
+                Divider()
+                infoRow {
+                    infoCell("Series", first: true) { seriesValue }
+                    infoCell("File") {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(URL(fileURLWithPath: book.filePath).lastPathComponent)
+                                .lineLimit(1).truncationMode(.middle)
+                            Button { reveal() } label: { Text("Show in Finder ›") }
+                                .buttonStyle(.plain).foregroundStyle(Theme.accent).pointerStyle(.link)
                         }
                     }
+                    Color.clear.frame(maxWidth: .infinity)
                 }
             }
-            .font(.subheadline)
-            Spacer(minLength: 12)
-            Button { reveal() } label: { Text("Show in Finder ›") }
-                .buttonStyle(.plain).font(.subheadline).pointerStyle(.link)
         }
-        .card()
     }
 
-    /// ISBN always; publisher/language only while empty (otherwise the meta line above shows them).
-    private var detailRows: [(String, String, EditView.Field)] {
-        [("Publisher", book.publisher ?? "", .publisher),
-         ("Language", book.language ?? "", .language),
-         ("ISBN", book.isbn ?? "", .isbn)]
-            .filter { $0.1.isEmpty || $0.0 == "ISBN" }
+    private func infoRow<Content: View>(@ViewBuilder _ cells: () -> Content) -> some View {
+        HStack(alignment: .top, spacing: 0) { cells() }.padding(.vertical, 14)
     }
 
-    private var pagesText: String? {
-        book.pageCount > 0 ? "\(book.pageCount) Pages" :
-        book.pageCount < 0 ? "~\(-book.pageCount) Pages" : nil
+    private func infoCell<Value: View>(_ label: String, first: Bool = false,
+                                       @ViewBuilder _ value: () -> Value) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(label.uppercased()).font(.caption2.weight(.semibold)).tracking(0.8).foregroundStyle(Theme.subtle)
+            value().font(.subheadline).textSelection(.enabled)
+        }
+        .padding(.leading, first ? 0 : 16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .overlay(alignment: .leading) {
+            if !first { Rectangle().fill(.quaternary).frame(width: 1) }
+        }
+    }
+
+    @ViewBuilder private func editableCell(_ label: String, _ value: String?, _ field: EditView.Field,
+                                           first: Bool = false) -> some View {
+        infoCell(label, first: first) {
+            if let value, !value.isEmpty { Text(value) }
+            else { placeholder("Add \(label.lowercased())…", field) }
+        }
+    }
+
+    @ViewBuilder private var seriesValue: some View {
+        if let series = book.series, !series.isEmpty {
+            let pos = book.seriesIndex.map { " #\(EditView.formatIndex($0))" } ?? ""
+            FilterLink(text: series + pos) { filter(series) }
+        } else {
+            placeholder("Add series…", .series)
+        }
+    }
+
+    private var pagesText: String {
+        book.pageCount > 0 ? "\(book.pageCount)" : book.pageCount < 0 ? "~\(-book.pageCount)" : "—"
     }
 
     private func placeholder(_ text: String, _ field: EditView.Field) -> some View {
@@ -447,14 +467,6 @@ private struct FilterLink: View {
 }
 
 private extension View {
-    /// Translucent rounded panel on the hero.
-    func card() -> some View {
-        padding(16)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(.white.opacity(0.13), in: RoundedRectangle(cornerRadius: 14))
-            .foregroundStyle(.white)
-    }
-
     func capsuleLabel(fill: Color, text: Color) -> some View {
         font(.subheadline.weight(.semibold))
             .foregroundStyle(text)
