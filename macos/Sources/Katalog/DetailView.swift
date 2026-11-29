@@ -418,7 +418,7 @@ struct DetailView: View {
                 }
                 Divider()
                 infoRow {
-                    editableCell("Language", book.language, \.language, .language, first: true)
+                    editableCell("Language", book.language.map(Self.languageName), \.language, .language, first: true)
                     editableCell("Publisher", book.publisher, \.publisher, .publisher)
                     editableCell("ISBN", book.isbn, \.isbn, .isbn)
                 }
@@ -479,14 +479,20 @@ struct DetailView: View {
     }
 
     /// The at-a-glance line under the authors, Apple Books style: format, length, language, publisher.
-    private var heroFacts: [String] {
+    private var heroFacts: [String] { Self.heroFacts(book) }
+
+    fileprivate static func heroFacts(_ book: Book) -> [String] {
         var facts = [book.format.uppercased()]
-        if book.pageCount != 0 { facts.append("\(pagesText) pages") }
-        if let code = book.language, !code.isEmpty {
-            facts.append(Locale.current.localizedString(forLanguageCode: code) ?? code)
-        }
+        if book.pageCount > 0 { facts.append("\(book.pageCount) pages") }
+        else if book.pageCount < 0 { facts.append("~\(-book.pageCount) pages") }
+        if let code = book.language, !code.isEmpty { facts.append(languageName(code)) }
         if let p = book.publisher, !p.isEmpty { facts.append(p) }
         return facts
+    }
+
+    /// "de-DE" → "German"; unknown codes stay as they are.
+    fileprivate static func languageName(_ code: String) -> String {
+        Locale.current.localizedString(forLanguageCode: code) ?? code
     }
 
     private var pagesText: String {
