@@ -5,16 +5,6 @@ import KatalogCore
 
 private let epubType = UTType(filenameExtension: "epub") ?? .data
 
-/// The metadata editor modal a book menu can open.
-private enum BookSheet: Identifiable {
-    case edit(Book)
-    var id: String {
-        switch self {
-        case .edit(let b): return "edit-\(b.id)"
-        }
-    }
-}
-
 /// Everything the display order depends on — the trigger for re-sorting.
 private struct OrderKey: Equatable {
     let books: [Book]
@@ -26,11 +16,9 @@ struct ContentView: View {
     @EnvironmentObject var store: LibraryStore
     @EnvironmentObject var kindle: KindleWatcher
     @State private var importing = false
-    // One sheet route: stacking two .sheet(item:) on the same view leaves the
-    // second binding stuck after first dismiss, so a second edit won't open.
-    @State private var sheet: BookSheet?
-    /// The book open in the in-window detail card (over the blurred grid).
+    /// The book open in the in-window detail card (over the blurred grid), and whether it opens in edit mode.
     @State private var detail: Book?
+    @State private var detailEditing = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var prompts: [DuplicatePrompt] = []
     @State private var pendingRemoval: Book?
@@ -54,7 +42,7 @@ struct ContentView: View {
         Group {
             if reviewing {
                 ReviewView(model: review, store: store,
-                           onOpen: { detail = $0 }, onEdit: { sheet = .edit($0) })
+                           onOpen: { open($0) }, onEdit: { open($0, editing: true) })
             } else if store.books.isEmpty {
                 // Keep the welcome view outside ScrollView: a scroll view gives
                 // its content no finite height, so vertical spacers collapse and
@@ -67,14 +55,9 @@ struct ContentView: View {
     }
 
     private func detailOverlay(_ book: Book) -> some View {
-        ZStack {
-            Rectangle().fill(.black.opacity(0.3))
-                .contentShape(Rectangle())
-                .onTapGesture { detail = nil }
-            DetailView(book: book, ordered: ordered) { detail = nil }
-                .id(book.id)
-        }
-        .transition(reduceMotion ? .opacity : .scale(scale: 0.96).combined(with: .opacity))
+        DetailView(book: book, ordered: ordered, startEditing: detailEditing) { detail = nil }
+            .id(book.id)
+            .transition(reduceMotion ? .opacity : .scale(scale: 0.96).combined(with: .opacity))
     }
 
     var body: some View {
@@ -152,14 +135,6 @@ struct ContentView: View {
             Task { await store.importRestoredBooks() }
         }
         .onReceive(NotificationCenter.default.publisher(for: .importBooks)) { _ in importing = true }
-        .onReceive(NotificationCenter.default.publisher(for: .revealCurrentBook)) { _ in
-            guard detail == nil, let book = currentBook else { return }
-            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: book.filePath)])
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .removeCurrentBook)) { _ in
-            guard detail == nil, let book = currentBook else { return }
-            pendingRemoval = book
-        }
         .fileImporter(isPresented: $importing, allowedContentTypes: [epubType, .folder],
                       allowsMultipleSelection: true) { result in
             if case .success(let urls) = result {
@@ -167,11 +142,6 @@ struct ContentView: View {
                     let epubs = await Task.detached { [store] in store.epubURLs(from: urls) }.value
                     prompts = await store.importBatch(epubs)
                 }
-            }
-        }
-        .sheet(item: $sheet) { route in
-            switch route {
-            case .edit(let book): EditView(book: book) { _ in }
             }
         }
         .sheet(isPresented: Binding(get: { !prompts.isEmpty },
@@ -195,7 +165,6 @@ struct ContentView: View {
         ) {
             Button("Remove", role: .destructive) {
                 guard let book = pendingRemoval else { return }
-                sheet = nil
                 detail = nil
                 store.remove(book)
                 pendingRemoval = nil
@@ -219,7 +188,7 @@ struct ContentView: View {
                 } else {
                     LazyVGrid(columns: columns, spacing: Theme.spacing) {
                         ForEach(books) { book in
-                            Button { detail = book } label: {
+                            Button { open(book) } label: {
                                 BookCell(book: book, onDevice: kindle.onDevice(book), style: gridStyle,
                                          highlighted: book.id == highlightedBook)
                             }
@@ -323,10 +292,13 @@ struct ContentView: View {
         Toggle(title, isOn: Binding(get: { selected }, set: { if $0 { action() } }))
     }
 
+    private func open(_ book: Book, editing: Bool = false) {
+        detailEditing = editing
+        detail = book
+    }
+
     private var currentBook: Book? {
-        if let detail { return detail }
-        if case .edit(let book) = sheet { return book }
-        return nil
+        detail
     }
 
     /// Apply the user's decision to the current duplicate — or, with
@@ -344,7 +316,7 @@ struct ContentView: View {
 
     // Same actions as DetailView's overflow/context menu.
     @ViewBuilder private func bookMenu(_ book: Book) -> some View {
-        Button { sheet = .edit(book) } label: {
+        Button { open(book, editing: true) } label: {
             Label("Edit Metadata…", systemImage: "pencil")
         }
         .keyboardShortcut("e", modifiers: .command)
@@ -635,14 +607,14 @@ struct BookCell: View {
                 }
                 .overlay(alignment: .topLeading) {
                     if let index = book.seriesIndex {
-                        Text("#\(EditView.formatIndex(index))")
+                        Text("#\(BookDraft.formatIndex(index))")
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(.white)
                             .padding(.horizontal, 6)
                             .padding(.vertical, 3)
                             .background(.black.opacity(0.7), in: Capsule())
                             .padding(6)
-                            .help("Book \(EditView.formatIndex(index)) in \(book.series ?? "series")")
+                            .help("Book \(BookDraft.formatIndex(index)) in \(book.series ?? "series")")
                     }
                 }
                 .clipShape(RoundedRectangle(cornerRadius: Theme.radius))

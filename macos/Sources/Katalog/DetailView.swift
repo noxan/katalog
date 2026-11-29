@@ -9,37 +9,55 @@ struct DetailView: View {
     /// The library in display order, owned by ContentView so it is sorted once, not per render.
     let ordered: [Book]
 
-    init(book: Book, ordered: [Book], onClose: @escaping () -> Void) {
+    let startEditing: Bool
+
+    init(book: Book, ordered: [Book], startEditing: Bool = false, onClose: @escaping () -> Void) {
         _book = State(initialValue: book)
         self.ordered = ordered
+        self.startEditing = startEditing
         self.onClose = onClose
     }
     @EnvironmentObject var kindle: KindleWatcher
     /// Closes the card; the owner removes it from the window.
     var onClose: () -> Void = {}
     @State private var status: String?
-    @State private var editing = false
+    /// Non-nil while the card is in edit mode.
+    @State private var draft: BookDraft?
     @State private var dropTargeted = false
     @State private var expanded = false   // description shown in full
-    @State private var editFocus: EditView.Field?
+    @FocusState private var focus: BookDraft.Field?
+    @State private var showingSearch = false
+    @State private var showingProposal = false
+    @State private var confirmingDiscard = false
+    @State private var closeAfterDiscard = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var confirmingRemoval = false
     @State private var heroTint = Self.neutralHero
 
     var body: some View {
-        GeometryReader { geo in
-            HStack(spacing: 0) {
-                navButton(-1).frame(width: Self.gutter)
-                card
-                    .frame(width: min(860, geo.size.width - 2 * Self.gutter), height: geo.size.height - 40)
-                navButton(1).frame(width: Self.gutter)
+        ZStack {
+            Rectangle().fill(.black.opacity(0.3))
+                .contentShape(Rectangle())
+                .onTapGesture { cancel(thenClose: true) }
+            GeometryReader { geo in
+                HStack(spacing: 0) {
+                    navButton(-1).frame(width: Self.gutter)
+                    card
+                        .frame(width: min(860, geo.size.width - 2 * Self.gutter), height: geo.size.height - 40)
+                    navButton(1).frame(width: Self.gutter)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        .background { shortcuts }
         .contextMenu { menuItems }
         // ⌘E / ⇧⌘R / ⌘⌫ come from the app's Book menu, which posts these.
         .onReceive(NotificationCenter.default.publisher(for: .editCurrentBook)) { _ in edit() }
         .onReceive(NotificationCenter.default.publisher(for: .revealCurrentBook)) { _ in reveal() }
-        .onReceive(NotificationCenter.default.publisher(for: .removeCurrentBook)) { _ in confirmingRemoval = true }
+        .onReceive(NotificationCenter.default.publisher(for: .removeCurrentBook)) { _ in
+            if draft == nil { confirmingRemoval = true }
+        }
+        .onAppear { if startEditing { edit() } }
         .onChange(of: book.id) { status = nil; expanded = false }
         .task(id: book.coverPath) {
             let path = book.coverPath
@@ -50,9 +68,22 @@ struct DetailView: View {
             let id = book.id
             if let updated = try? await store.cachePageCount(book), book.id == id { book = updated }
         }
-        .sheet(isPresented: $editing) {
-            EditView(book: book, focus: editFocus, neighbor: neighbor, onOpen: { book = $0 }) { book = $0 }
-                .id(book.id)
+        .sheet(isPresented: $showingSearch) {
+            if let d = draft {
+                MetadataSearchView(
+                    query: MetadataFetch.initialQuery(isbn: BookDraft.emptyToNil(d.isbn), title: d.title, author: d.firstAuthor)
+                ) { result in
+                    Task { await d.fetchProposal(result); showingProposal = true }
+                }
+            }
+        }
+        .sheet(isPresented: $showingProposal) { if let d = draft { ProposalSheet(draft: d) } }
+        .confirmationDialog("Discard changes?", isPresented: $confirmingDiscard) {
+            Button("Discard", role: .destructive) {
+                draft = nil
+                if closeAfterDiscard { onClose() }
+            }
+            Button("Keep Editing", role: .cancel) {}
         }
         .confirmationDialog("Remove \(book.title)?", isPresented: $confirmingRemoval) {
             Button("Remove", role: .destructive) {
@@ -81,8 +112,29 @@ struct DetailView: View {
         .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
         .shadow(color: .black.opacity(0.35), radius: 30, y: 10)
         // ponytail: chrome floats over the card (fixed while scrolling).
-        .overlay(alignment: .topLeading) { closeButton }
+        .overlay(alignment: .topLeading) { if draft == nil { closeButton } }
         .overlay(alignment: .topTrailing) { chrome }
+        .animation(reduceMotion ? nil : .smooth(duration: 0.2), value: draft == nil)
+    }
+
+    /// Hidden buttons carry the keyboard shortcuts: arrows step in read mode
+    /// (they'd steal the caret in a field), ⌘[ / ⌘] save-and-step and ⌘↩ saves in edit mode.
+    private var shortcuts: some View {
+        Group {
+            if draft == nil {
+                Button("Previous Book") { go(-1) }.keyboardShortcut(.leftArrow, modifiers: [])
+                    .disabled(neighbor(-1) == nil)
+                Button("Next Book") { go(1) }.keyboardShortcut(.rightArrow, modifiers: [])
+                    .disabled(neighbor(1) == nil)
+            } else {
+                Button("Previous Book") { go(-1) }.keyboardShortcut("[", modifiers: .command)
+                    .disabled(neighbor(-1) == nil || !(draft?.canSave ?? false))
+                Button("Next Book") { go(1) }.keyboardShortcut("]", modifiers: .command)
+                    .disabled(neighbor(1) == nil || !(draft?.canSave ?? false))
+                Button("Done") { done() }.keyboardShortcut(.return, modifiers: .command)
+            }
+        }
+        .opacity(0).allowsHitTesting(false)
     }
 
     private static let neutralHero = Color(white: 0.22)
@@ -111,7 +163,15 @@ struct DetailView: View {
     private var lower: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Description").font(.system(size: 20, weight: .semibold, design: .serif))
-            if let desc = book.description, !desc.isEmpty {
+            if draft != nil {
+                // ponytail: description edits are plain text; renderedDescription handles non-HTML.
+                TextEditor(text: bind(\.descriptionText))
+                    .font(.body).scrollContentBackground(.hidden)
+                    .focused($focus, equals: .description)
+                    .frame(minHeight: 160)
+                    .padding(6)
+                    .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+            } else if let desc = book.description, !desc.isEmpty {
                 Text(renderedDescription(desc)).font(.body).lineSpacing(3)
                     .lineLimit(expanded ? nil : 6)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -132,22 +192,57 @@ struct DetailView: View {
     // MARK: Left — cover
 
     private var leftColumn: some View {
-        CoverImage(path: book.coverPath, title: book.title,
-                   authors: book.authors.joined(separator: ", "), maxPixel: 600)
-            .frame(width: 200, height: 300)
-            .background(Theme.surface)
-            .clipShape(RoundedRectangle(cornerRadius: 6))
-            .overlay(
-                RoundedRectangle(cornerRadius: 6)
-                    .strokeBorder(dropTargeted ? Theme.accent : .clear, lineWidth: 3)
-            )
-            .shadow(color: .black.opacity(0.45), radius: 24, y: 14)
-            .dropDestination(for: URL.self) { urls, _ in
-                guard let url = urls.first, let data = try? Data(contentsOf: url),
-                      NSImage(data: data) != nil else { return false }
-                setCover(data)
-                return true
-            } isTargeted: { dropTargeted = $0 }
+        let cover = ZStack {
+            if let image = draft?.coverImage {
+                Image(nsImage: image).resizable().aspectRatio(contentMode: .fill)
+            } else {
+                // removeCover forces the placeholder by hiding the current cover.
+                CoverImage(path: draft?.removeCover == true ? nil : book.coverPath, title: book.title,
+                           authors: book.authors.joined(separator: ", "), maxPixel: 600)
+            }
+        }
+        .frame(width: 200, height: 300)
+        .background(Theme.surface)
+        .clipShape(RoundedRectangle(cornerRadius: 6))
+        .overlay(
+            RoundedRectangle(cornerRadius: 6)
+                .strokeBorder(dropTargeted ? Theme.accent : .clear, lineWidth: 3)
+        )
+        .shadow(color: .black.opacity(0.45), radius: 24, y: 14)
+        .dropDestination(for: URL.self) { urls, _ in
+            guard let url = urls.first, let data = try? Data(contentsOf: url),
+                  NSImage(data: data) != nil else { return false }
+            if let draft { draft.setCover(data) } else { setCover(data) }
+            return true
+        } isTargeted: { dropTargeted = $0 }
+        return Group {
+            if let d = draft { coverWell(cover, d) } else { cover }
+        }
+    }
+
+    /// Edit mode: click, drop or paste an image; right-click to paste or remove.
+    private func coverWell(_ cover: some View, _ d: BookDraft) -> some View {
+        cover
+            .overlay(alignment: .bottom) {
+                Text("Click, drop, or paste")
+                    .font(.caption2).foregroundStyle(.white)
+                    .padding(.horizontal, 8).padding(.vertical, 3)
+                    .background(.black.opacity(0.45), in: Capsule())
+                    .padding(8)
+                    .opacity(dropTargeted ? 1 : 0.7)
+            }
+            .contentShape(Rectangle())
+            .onTapGesture { d.chooseCover() }
+            .focusable()
+            .focusEffectDisabled()
+            .onPasteCommand(of: [.image, .fileURL]) { _ in d.pasteCover() }
+            .contextMenu {
+                Button { d.pasteCover() } label: { Label("Paste", systemImage: "doc.on.clipboard") }
+                    .disabled(!d.clipboardHasImage)
+                Button(role: .destructive) { d.clearCover() } label: { Label("Remove", systemImage: "trash") }
+                    .disabled(d.removeCover || (book.coverPath == nil && d.coverData == nil))
+            }
+            .help("Click to choose, drag an image here, or paste to replace the cover")
     }
 
     /// Replace the cover directly, keeping every other field as is.
@@ -172,34 +267,104 @@ struct DetailView: View {
     private var rightColumn: some View {
         VStack(alignment: .leading, spacing: 8) {
             seriesEyebrow
-            Text(book.title)
-                .font(.system(size: 30, weight: .bold, design: .serif))
-                .foregroundStyle(.white)
-                .fixedSize(horizontal: false, vertical: true)
-            ForEach(book.authors, id: \.self) { author in
-                HStack(spacing: 4) {
-                    FilterLink(text: author) { filter(author) }
-                    Image(systemName: "chevron.right").font(.caption.weight(.semibold))
-                }
-                .font(.title3).foregroundStyle(.white.opacity(0.85))
+            if draft != nil { titleField } else {
+                Text(book.title)
+                    .font(.system(size: 30, weight: .bold, design: .serif))
+                    .foregroundStyle(.white)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            transferSection.padding(.top, 16)
-            if let status {
-                Text(status).font(.caption).foregroundStyle(.white.opacity(0.7))
+            if draft != nil { authorFields } else {
+                ForEach(book.authors, id: \.self) { author in
+                    HStack(spacing: 4) {
+                        FilterLink(text: author) { filter(author) }
+                        Image(systemName: "chevron.right").font(.caption.weight(.semibold))
+                    }
+                    .font(.title3).foregroundStyle(.white.opacity(0.85))
+                }
+                transferSection.padding(.top, 16)
+            }
+            if let message = draft?.error ?? status {
+                Text(message).font(.caption).foregroundStyle(draft?.error == nil ? .white.opacity(0.7) : .red)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    private var titleField: some View {
+        TextField("Title", text: bind(\.title), axis: .vertical)
+            .font(.system(size: 30, weight: .bold, design: .serif))
+            .foregroundStyle(.white)
+            .fieldBox()
+            .focused($focus, equals: .title)
+            .textInputSuggestions { suggestionList(.title, \.title) }
+    }
+
+    private var authorFields: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(draft?.authors.indices ?? 0..<0, id: \.self) { i in
+                HStack(spacing: 6) {
+                    TextField("Author", text: authorBinding(i))
+                        .font(.title3).fieldBox()
+                        .focused($focus, equals: .author)
+                        .textInputSuggestions {
+                            ForEach(draft?.suggestions(.author, draft?.authors[safe: i] ?? "") ?? [], id: \.self) {
+                                Text($0).textInputCompletion($0)
+                            }
+                        }
+                    if (draft?.authors.count ?? 0) > 1 {
+                        Button { draft?.authors.remove(at: i) } label: { Image(systemName: "xmark.circle.fill") }
+                            .buttonStyle(.plain).foregroundStyle(.white.opacity(0.6))
+                            .accessibilityLabel("Remove author")
+                    }
+                }
+            }
+            Button { draft?.authors.append("") } label: { Label("Add Author", systemImage: "plus") }
+                .buttonStyle(.plain).font(.caption).foregroundStyle(.white.opacity(0.7))
+        }
+    }
+
     @ViewBuilder private var seriesEyebrow: some View {
-        if let series = book.series, !series.isEmpty {
-            let pos = book.seriesIndex.map { "BOOK \(EditView.formatIndex($0)), " } ?? ""
+        if draft != nil {
+            HStack(spacing: 6) {
+                input("Series", \.series, .series)
+                input("#", \.seriesIndex, .seriesIndex).frame(width: 56)
+            }
+            .font(.caption)
+        } else if let series = book.series, !series.isEmpty {
+            let pos = book.seriesIndex.map { "BOOK \(BookDraft.formatIndex($0)), " } ?? ""
             Button { filter(series) } label: { eyebrow("\(pos)\(series.uppercased()) ›") }
                 .buttonStyle(.plain).pointerStyle(.link)
                 .foregroundStyle(.white.opacity(0.6))
         } else {
             Button { edit(.series) } label: { eyebrow("ADD SERIES…") }
                 .buttonStyle(.plain).foregroundStyle(.white.opacity(0.35))
+        }
+    }
+
+    // MARK: Draft bindings and inputs
+
+    private func bind(_ kp: ReferenceWritableKeyPath<BookDraft, String>) -> Binding<String> {
+        Binding(get: { draft?[keyPath: kp] ?? "" }, set: { draft?[keyPath: kp] = $0 })
+    }
+
+    private func authorBinding(_ i: Int) -> Binding<String> {
+        Binding(get: { draft?.authors[safe: i] ?? "" },
+                set: { if draft?.authors.indices.contains(i) == true { draft?.authors[i] = $0 } })
+    }
+
+    /// Single-line draft field styled like the read-only text it replaces.
+    private func input(_ prompt: String, _ kp: ReferenceWritableKeyPath<BookDraft, String>,
+                       _ field: BookDraft.Field) -> some View {
+        TextField(prompt, text: bind(kp))
+            .fieldBox()
+            .focused($focus, equals: field)
+            .textInputSuggestions { suggestionList(field, kp) }
+    }
+
+    @ViewBuilder private func suggestionList(_ field: BookDraft.Field,
+                                             _ kp: ReferenceWritableKeyPath<BookDraft, String>) -> some View {
+        ForEach(draft?.suggestions(field, draft?[keyPath: kp] ?? "") ?? [], id: \.self) {
+            Text($0).textInputCompletion($0)
         }
     }
 
@@ -220,9 +385,9 @@ struct DetailView: View {
                 }
                 Divider()
                 infoRow {
-                    editableCell("Language", book.language, .language, first: true)
-                    editableCell("Publisher", book.publisher, .publisher)
-                    editableCell("ISBN", book.isbn, .isbn)
+                    editableCell("Language", book.language, \.language, .language, first: true)
+                    editableCell("Publisher", book.publisher, \.publisher, .publisher)
+                    editableCell("ISBN", book.isbn, \.isbn, .isbn)
                 }
                 Divider()
                 infoRow {
@@ -258,17 +423,22 @@ struct DetailView: View {
         }
     }
 
-    @ViewBuilder private func editableCell(_ label: String, _ value: String?, _ field: EditView.Field,
-                                           first: Bool = false) -> some View {
+    @ViewBuilder private func editableCell(_ label: String, _ value: String?,
+                                           _ kp: ReferenceWritableKeyPath<BookDraft, String>,
+                                           _ field: BookDraft.Field, first: Bool = false) -> some View {
         infoCell(label, first: first) {
-            if let value, !value.isEmpty { Text(value) }
+            if draft != nil { input(label, kp, field) }
+            else if let value, !value.isEmpty { Text(value) }
             else { placeholder("Add \(label.lowercased())…", field) }
         }
     }
 
     @ViewBuilder private var seriesValue: some View {
-        if let series = book.series, !series.isEmpty {
-            let pos = book.seriesIndex.map { " #\(EditView.formatIndex($0))" } ?? ""
+        if let d = draft {
+            // Edited in the hero; mirrored here so the grid stays complete.
+            Text([d.series, d.seriesIndex.isEmpty ? "" : "#\(d.seriesIndex)"].filter { !$0.isEmpty }.joined(separator: " "))
+        } else if let series = book.series, !series.isEmpty {
+            let pos = book.seriesIndex.map { " #\(BookDraft.formatIndex($0))" } ?? ""
             FilterLink(text: series + pos) { filter(series) }
         } else {
             placeholder("Add series…", .series)
@@ -279,7 +449,7 @@ struct DetailView: View {
         book.pageCount > 0 ? "\(book.pageCount)" : book.pageCount < 0 ? "~\(-book.pageCount)" : "—"
     }
 
-    private func placeholder(_ text: String, _ field: EditView.Field) -> some View {
+    private func placeholder(_ text: String, _ field: BookDraft.Field) -> some View {
         Button(text) { edit(field) }
             .buttonStyle(.plain)
             .foregroundStyle(Theme.subtle.opacity(0.6))
@@ -295,9 +465,47 @@ struct DetailView: View {
         NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: book.filePath)])
     }
 
-    private func edit(_ field: EditView.Field? = nil) {
-        editFocus = field
-        editing = true
+    // MARK: Edit mode
+
+    private func edit(_ field: BookDraft.Field? = nil) {
+        if draft == nil { draft = BookDraft(book: book, library: store.books) }
+        guard let field else { return }
+        // Fields only exist once the card has switched modes.
+        Task { try? await Task.sleep(for: .milliseconds(80)); focus = field }
+    }
+
+    /// Leave edit mode (confirming if dirty); with `thenClose`, also close the card.
+    private func cancel(thenClose: Bool = false) {
+        if draft?.dirty == true {
+            closeAfterDiscard = thenClose
+            confirmingDiscard = true
+        } else {
+            draft = nil
+            if thenClose { onClose() }
+        }
+    }
+
+    private func done() { save(then: nil) }
+
+    /// Save the draft; with `next`, move on to that book (staying in edit mode) instead of leaving it.
+    private func save(then next: Book?) {
+        guard let d = draft, d.canSave else { return }
+        guard d.dirty else { if let next { show(next) } else { draft = nil }; return }
+        Task {
+            guard let saved = await d.save(in: store) else { return }
+            book = saved
+            if let next { show(next) } else { draft = nil }
+        }
+    }
+
+    private func show(_ next: Book) {
+        book = next
+        if draft != nil { draft = BookDraft(book: next, library: store.books) }
+    }
+
+    private func go(_ delta: Int) {
+        guard let next = neighbor(delta) else { return }
+        if draft?.dirty == true { save(then: next) } else { show(next) }
     }
 
     private static let isoParser = ISO8601DateFormatter()
@@ -322,23 +530,18 @@ struct DetailView: View {
         return ordered[i + delta]
     }
 
-    private func step(_ delta: Int) {
-        if let next = neighbor(delta) { book = next }
-    }
-
     /// Prev/next book, floating in the gutter left (-1) and right (1) of the card.
     private func navButton(_ delta: Int) -> some View {
         let i = index
         let disabled = delta < 0 ? (i ?? 0) <= 0
                                  : i.map { $0 >= ordered.count - 1 } ?? true
-        return Button { step(delta) } label: {
+        return Button { go(delta) } label: {
             Image(systemName: delta < 0 ? "chevron.left" : "chevron.right")
                 .font(.system(size: 16, weight: .semibold))
         }
         .buttonStyle(.glass)
         .buttonBorderShape(.circle)
         .controlSize(.large)
-        .keyboardShortcut(delta < 0 ? .leftArrow : .rightArrow, modifiers: [])
         .disabled(disabled)
         .opacity(disabled ? 0 : 1)
         .help(delta < 0 ? "Previous book" : "Next book")
@@ -354,7 +557,11 @@ struct DetailView: View {
             .environment(\.colorScheme, .dark)   // sits on the hero; keep the glass symbols light
     }
 
-    private var chrome: some View {
+    @ViewBuilder private var chrome: some View {
+        if let d = draft { editChrome(d) } else { readChrome }
+    }
+
+    private var readChrome: some View {
         GlassEffectContainer(spacing: 8) {
             HStack(spacing: 8) {
                 Button { edit() } label: { chromeIcon("pencil") }
@@ -367,6 +574,32 @@ struct DetailView: View {
                     .buttonStyle(.glass)
                     .buttonBorderShape(.circle)
                     .fixedSize()
+            }
+        }
+        .padding(16)
+        .environment(\.colorScheme, .dark)
+    }
+
+    private func editChrome(_ d: BookDraft) -> some View {
+        GlassEffectContainer(spacing: 8) {
+            HStack(spacing: 8) {
+                Button { showingSearch = true } label: {
+                    if d.fetching { ProgressView().controlSize(.small) }
+                    else { Label("Search Online", systemImage: "magnifyingglass") }
+                }
+                .buttonStyle(.glass)
+                .disabled(d.fetching)
+                .help("Search Open Library and pick the right match")
+                Button("Cancel") { cancel() }
+                    .buttonStyle(.glass)
+                    .keyboardShortcut(.cancelAction)
+                    .disabled(d.saving)   // the rewrite can't be aborted midway
+                Button { done() } label: {
+                    if d.saving { ProgressView().controlSize(.small) } else { Text("Done") }
+                }
+                .buttonStyle(.glassProminent)
+                .keyboardShortcut("s", modifiers: .command)
+                .disabled(!d.canSave)
             }
         }
         .padding(16)
@@ -472,5 +705,18 @@ private extension View {
             .foregroundStyle(text)
             .padding(.horizontal, 16).padding(.vertical, 7)
             .background(fill, in: Capsule())
+    }
+}
+
+private extension Array {
+    subscript(safe i: Int) -> Element? { indices.contains(i) ? self[i] : nil }
+}
+
+private extension View {
+    /// Subtle field background so an input reads like the text it replaces.
+    func fieldBox() -> some View {
+        textFieldStyle(.plain)
+            .padding(.horizontal, 8).padding(.vertical, 4)
+            .background(Color.primary.opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
     }
 }

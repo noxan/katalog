@@ -80,6 +80,6 @@ extension ReviewSuggestion {
 
     private static func seriesLabel(_ name: String?, _ index: Double?) -> String {
         guard let name, !name.isEmpty else { return "None" }
-        return index.map { "\(name) #\(EditView.formatIndex($0))" } ?? name
+        return index.map { "\(name) #\(BookDraft.formatIndex($0))" } ?? name
     }
 }
