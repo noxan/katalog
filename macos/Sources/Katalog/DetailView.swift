@@ -401,7 +401,7 @@ struct DetailView: View {
     }
 
     private func eyebrow(_ text: String) -> some View {
-        Text(text).font(.caption.weight(.semibold)).tracking(1).underline()
+        Text(text).font(.caption.weight(.semibold)).tracking(1)
     }
 
     // MARK: Information — label-over-value cells, three per row
