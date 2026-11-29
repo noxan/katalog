@@ -358,7 +358,9 @@ final class LibraryStore: ObservableObject {
     /// Move the ebook to the system Trash before removing its database row.
     /// Finder records the original path, so its Put Back action restores the
     /// file to the managed library folder instead of losing it permanently.
-    func remove(_ book: Book) {
+    func remove(_ stale: Book) {
+        // The caller's copy may predate an external edit that moved the file.
+        guard let book = (try? lib.get(id: stale.id)) ?? nil else { refresh(); return }
         let url = URL(fileURLWithPath: book.filePath)
         if isManaged(book), FileManager.default.fileExists(atPath: url.path),
            (try? FileManager.default.trashItem(at: url, resultingItemURL: nil)) == nil {
