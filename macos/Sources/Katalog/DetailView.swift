@@ -169,7 +169,7 @@ struct DetailView: View {
             .strokeBorder(.white.opacity(0.12), lineWidth: 1))
         .shadow(color: .black.opacity(0.6), radius: 40, y: 24)
         // ponytail: chrome floats over the card (fixed while scrolling).
-        .overlay(alignment: .topLeading) { if draft == nil { closeButton } }
+        .overlay(alignment: .topLeading) { if let d = draft { findOnlineButton(d) } else { closeButton } }
         .overlay(alignment: .topTrailing) { chrome }
         .animation(reduceMotion ? nil : .smooth(duration: 0.2), value: draft == nil)
     }
@@ -738,27 +738,10 @@ struct DetailView: View {
         .environment(\.colorScheme, .dark)
     }
 
-    /// Edit-mode chrome, top right: a labeled glass capsule for the online lookup, then Cancel
-    /// and an accent-tinted Done side by side. Close is hidden while editing.
+    /// Edit-mode chrome, top right: Cancel and an accent-tinted Done side by side.
     private func editChrome(_ d: BookDraft) -> some View {
         GlassEffectContainer(spacing: 8) {
             HStack(spacing: 8) {
-                Button { showingSearch = true } label: {
-                    HStack(spacing: 6) {
-                        if d.fetching { ProgressView().controlSize(.small) }
-                        else { Image(systemName: "magnifyingglass") }
-                        Text("Find Metadata Online")
-                    }
-                    .font(.system(size: 13, weight: .semibold))
-                    .padding(.horizontal, 14)
-                    .frame(height: 36)
-                    .contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .glassEffect(.regular.interactive(), in: .capsule)
-                .disabled(d.fetching)
-                .help("Search Open Library and pick the right match to fill in title, authors, cover and more")
-                    .padding(.trailing, 8)   // set apart from the Cancel/Done pair
                 cancelButton(d)
                 Button { done() } label: {
                     Group {
@@ -775,6 +758,27 @@ struct DetailView: View {
                 .help("Done (⌘S)")
             }
         }
+        .padding(16)
+        .environment(\.colorScheme, .dark)
+    }
+
+    /// Edit mode, top left (where Close sits when reading): the online lookup, labeled.
+    private func findOnlineButton(_ d: BookDraft) -> some View {
+        Button { showingSearch = true } label: {
+            HStack(spacing: 6) {
+                if d.fetching { ProgressView().controlSize(.small) }
+                else { Image(systemName: "magnifyingglass") }
+                Text("Find Metadata Online")
+            }
+            .font(.system(size: 13, weight: .semibold))
+            .padding(.horizontal, 14)
+            .frame(height: 36)
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .glassEffect(.regular.interactive(), in: .capsule)
+        .disabled(d.fetching)
+        .help("Search Open Library and pick the right match to fill in title, authors, cover and more")
         .padding(16)
         .environment(\.colorScheme, .dark)
     }
