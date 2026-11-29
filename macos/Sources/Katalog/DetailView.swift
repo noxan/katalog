@@ -58,18 +58,19 @@ struct DetailView: View {
                 ZStack {
                     peek(-1, size)
                     peek(1, size)
-                    HStack(spacing: 0) {
-                        navButton(-1).frame(width: Self.gutter)
-                        // The whole card slides (chrome included), so the next one comes in from where it peeked.
-                        // Keyed here, not inside the ScrollView, which doesn't animate its content's insertion.
-                        ZStack {
-                            card.id(book.id)
-                                .transition(reduceMotion ? .opacity : .push(from: slideEdge))
+                    // The whole page slides — card, chrome and its chevrons — so the next one comes in from
+                    // where it peeked, bringing its own chevrons. Keyed here, not inside the ScrollView,
+                    // which doesn't animate its content's insertion.
+                    ZStack {
+                        HStack(spacing: 0) {
+                            navButton(-1).frame(width: Self.gutter)
+                            card.frame(width: size.width, height: size.height)
+                                .offset(y: swipedAway ? -160 : 0)
+                                .opacity(swipedAway ? 0 : 1)
+                            navButton(1).frame(width: Self.gutter)
                         }
-                        .frame(width: size.width, height: size.height)
-                        .offset(y: swipedAway ? -160 : 0)
-                        .opacity(swipedAway ? 0 : 1)
-                        navButton(1).frame(width: Self.gutter)
+                        .id(book.id)
+                        .transition(reduceMotion ? .opacity : .push(from: slideEdge))
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
