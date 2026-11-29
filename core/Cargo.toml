@@ -10,6 +10,7 @@ crate-type = ["staticlib", "cdylib", "lib"]
 
 [dependencies]
 rbook = "0.7"
+percent-encoding = "2"
 mobi = "0.8"
 # Only the codecs we need — decode epub images, re-encode oversized ones as JPEG.
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp"] }

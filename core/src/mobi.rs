@@ -7,6 +7,7 @@
 //! ponytail: MOBI6 only, uncompressed text, cover + inline images, flat NCX.
 //! AZW3/KF8 and PalmDOC compression are follow-ups.
 
+use percent_encoding::percent_decode_str;
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -28,7 +29,7 @@ const HTML_PREFIX: &str = concat!(
 /// Convert an epub file to a MOBI6 file on disk.
 pub fn epub_to_mobi(epub_path: &str, out_path: &str) -> Result<(), String> {
     let src = read_epub(Path::new(epub_path))?;
-    let bytes = build_mobi(&src);
+    let bytes = build_mobi(&src)?;
     std::fs::write(out_path, bytes).map_err(|e| format!("write mobi: {e}"))
 }
 
@@ -59,10 +60,8 @@ fn read_epub(path: &Path) -> Result<Source, String> {
     let meta = crate::epub::parse_metadata(path)?;
     let epub = rbook::Epub::open(path).map_err(|e| format!("open epub: {e}"))?;
 
-    // Collect every image once, keyed by filename → 1-based recindex, so the
-    // MOBI's `<img recindex>` can point at the right record.
-    // ponytail: match by basename; epubs with same-named images in different
-    // folders would collide (rare) — resolve full relative paths if it bites.
+    // Collect every image once, keyed by normalized container path → 1-based
+    // recindex, so the MOBI's `<img recindex>` can point at the right record.
     let mut images: Vec<Vec<u8>> = Vec::new();
     let mut recindex: HashMap<String, usize> = HashMap::new();
     for entry in epub.manifest().images() {
@@ -76,7 +75,7 @@ fn read_epub(path: &Path) -> Result<Source, String> {
             continue;
         };
         recindex
-            .entry(basename(&href).to_string())
+            .entry(key_path(&href))
             .or_insert(images.len() + 1);
         images.push(optimize_image(bytes));
     }
@@ -85,7 +84,7 @@ fn read_epub(path: &Path) -> Result<Source, String> {
     let cover_recindex = epub
         .manifest()
         .cover_image()
-        .and_then(|c| c.resource().key().value().map(basename).map(str::to_string))
+        .and_then(|c| c.resource().key().value().map(key_path))
         .and_then(|b| recindex.get(&b).copied())
         .map(|rec| rec - 1);
 
@@ -105,15 +104,14 @@ fn read_epub(path: &Path) -> Result<Source, String> {
     let mut reader = epub.reader();
     while let Some(next) = reader.read_next() {
         let data = next.map_err(|e| format!("read spine: {e}"))?;
-        let href = basename(
+        let href = key_path(
             data.manifest_entry()
                 .resource()
                 .key()
                 .value()
                 .unwrap_or_default(),
-        )
-        .to_string();
-        let inner = rewrite_images(body_inner(data.content()), &recindex);
+        );
+        let inner = rewrite_images(body_inner(data.content()), &recindex, &href);
 
         if !first {
             body.push_str(PAGEBREAK);
@@ -140,12 +138,7 @@ fn read_epub(path: &Path) -> Result<Source, String> {
     // Resolve each internal link to its target byte offset (id anchor if the
     // link had a #fragment, else the document start) and patch the placeholder.
     for link in &links {
-        let offset = link
-            .frag
-            .as_ref()
-            .and_then(|f| id_at.get(&(link.target.clone(), f.clone())).copied())
-            .or_else(|| doc_start.get(&link.target).copied())
-            .unwrap_or(0);
+        let offset = doc_offset(&link.target, link.frag.as_deref(), &doc_start, &id_at).unwrap_or(0);
         write_filepos(&mut html, link.digit_pos, offset);
     }
 
@@ -208,15 +201,26 @@ fn resolve_offset(
     id_at: &HashMap<(String, String), usize>,
 ) -> Option<usize> {
     let (target, frag) = internal_target(href, "")?;
-    frag.and_then(|f| id_at.get(&(target.clone(), f)).copied())
-        .or_else(|| doc_start.get(&target).copied())
+    doc_offset(&target, frag.as_deref(), doc_start, id_at)
+}
+
+/// Byte offset of `target`'s `frag` anchor, else of the document start.
+fn doc_offset(
+    target: &str,
+    frag: Option<&str>,
+    doc_start: &HashMap<String, usize>,
+    id_at: &HashMap<(String, String), usize>,
+) -> Option<usize> {
+    let doc = find_key(doc_start, target)?;
+    frag.and_then(|f| id_at.get(&(doc.clone(), f.to_string())).copied())
+        .or_else(|| doc_start.get(doc).copied())
 }
 
 /// A rewritten internal link awaiting its resolved filepos.
 struct Link {
     /// Byte offset in the final html where the filepos digits go.
     digit_pos: usize,
-    /// Basename of the target document.
+    /// Normalized container path of the target document.
     target: String,
     /// Fragment id, if the link had one.
     frag: Option<String>,
@@ -298,7 +302,8 @@ fn rewrite_links(inner: &str, base: &str) -> (String, Vec<Link>, Vec<(String, us
     (out, links, ids)
 }
 
-/// Resolve an href to (target basename, fragment). Returns None for external
+/// Resolve an href against the document at `base` to (normalized target path,
+/// fragment). Returns None for external
 /// links (http/mailto/etc.), which are left untouched.
 fn internal_target(href: &str, base: &str) -> Option<(String, Option<String>)> {
     let href = href.trim();
@@ -317,7 +322,7 @@ fn internal_target(href: &str, base: &str) -> Option<(String, Option<String>)> {
     let target = if path.is_empty() {
         base.to_string()
     } else {
-        basename(path).to_string()
+        resolve_path(base, path)
     };
     Some((target, frag))
 }
@@ -418,14 +423,57 @@ fn optimize_image(bytes: Vec<u8>) -> Vec<u8> {
     best
 }
 
-/// Last path component of a resource href.
-fn basename(href: &str) -> &str {
-    href.rsplit(['/', '\\']).next().unwrap_or(href)
+/// Container path without leading slash, with `.`/`..` segments collapsed.
+fn normalize_path(path: &str) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    for seg in path.split(['/', '\\']) {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            s => parts.push(s),
+        }
+    }
+    parts.join("/")
 }
 
-/// Rewrite each `<img src="…">` to `<img recindex="000NN">` using the image's
-/// filename. Unmatched images keep their src (harmless — MOBI ignores it).
-fn rewrite_images(html: &str, recindex: &HashMap<String, usize>) -> String {
+/// Resolve `href` (a path, no fragment) relative to the directory of the
+/// document at `base`; a leading `/` is container-absolute.
+/// The href is percent-decoded, as rbook's manifest keys are (see `key_path`).
+fn resolve_path(base: &str, href: &str) -> String {
+    let href = percent_decode_str(href).decode_utf8_lossy();
+    if href.starts_with('/') {
+        return normalize_path(&href);
+    }
+    let dir = base.rsplit_once('/').map_or("", |(d, _)| d);
+    normalize_path(&format!("{dir}/{href}"))
+}
+
+/// Normalized, percent-decoded path of an rbook manifest key (which rbook
+/// percent-encodes).
+fn key_path(key: &str) -> String {
+    normalize_path(&percent_decode_str(key).decode_utf8_lossy())
+}
+
+/// Key in `map` for a resolved `target`: exact match, else the one key sharing
+/// its basename (covers case-mismatched folders and a missing `../`). Same-named
+/// files in different folders are ambiguous, so they never fall back.
+fn find_key<'a, V>(map: &'a HashMap<String, V>, target: &str) -> Option<&'a String> {
+    if let Some((k, _)) = map.get_key_value(target) {
+        return Some(k);
+    }
+    let name = target.rsplit('/').next()?;
+    let mut hits = map.keys().filter(|k| k.rsplit('/').next() == Some(name));
+    match (hits.next(), hits.next()) {
+        (Some(k), None) => Some(k),
+        _ => None,
+    }
+}
+
+/// Rewrite each `<img src="…">` to `<img recindex="000NN">`, resolving the src
+/// against the document at `base`. Unmatched images keep their src (harmless — MOBI ignores it).
+fn rewrite_images(html: &str, recindex: &HashMap<String, usize>, base: &str) -> String {
     let mut out = String::with_capacity(html.len());
     let mut rest = html;
     while let Some(pos) = rest.find("src=") {
@@ -436,7 +484,7 @@ fn rewrite_images(html: &str, recindex: &HashMap<String, usize>) -> String {
             let q = quote.unwrap() as char;
             if let Some(end) = after[1..].find(q) {
                 let value = &after[1..1 + end];
-                if let Some(&rec) = recindex.get(basename(value)) {
+                if let Some(&rec) = find_key(recindex, &resolve_path(base, value)).and_then(|k| recindex.get(k)) {
                     out.push_str(&format!("recindex=\"{rec:05}\""));
                 } else {
                     out.push_str(&rest[pos..pos + 4 + 2 + end]); // keep src="value"
@@ -465,7 +513,7 @@ fn body_inner(html: &str) -> &str {
     }
 }
 
-fn build_mobi(src: &Source) -> Vec<u8> {
+fn build_mobi(src: &Source) -> Result<Vec<u8>, String> {
     // Exact 4096-byte records (filepos = record*4096+rem). Overlap trailing
     // leaked a NUL into Kindle text at every seam (e.g. "in al\\0le"); instead
     // pad so boundaries never split a UTF-8 char, then remap filepos/NCX.
@@ -536,7 +584,11 @@ fn build_mobi(src: &Source) -> Vec<u8> {
     records.push(fcis_record(text_len));
     records.push(vec![0xE9, 0x8E, 0x0D, 0x0A]); // EOF record
 
-    write_pdb(&src.title, &records)
+    // PDB and PalmDOC headers store record counts as u16.
+    if records.len() > usize::from(u16::MAX) {
+        return Err(format!("too many MOBI records: {}", records.len()));
+    }
+    Ok(write_pdb(&src.title, &records))
 }
 
 #[allow(clippy::too_many_arguments)]
