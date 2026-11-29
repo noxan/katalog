@@ -692,6 +692,7 @@ version = "0.1.0"
 dependencies = [
  "image",
  "mobi",
+ "percent-encoding",
  "rbook",
  "rusqlite",
  "tempfile",

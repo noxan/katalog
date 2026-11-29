@@ -7,6 +7,7 @@
 //! ponytail: MOBI6 only, uncompressed text, cover + inline images, flat NCX.
 //! AZW3/KF8 and PalmDOC compression are follow-ups.
 
+use percent_encoding::percent_decode_str;
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -74,7 +75,7 @@ fn read_epub(path: &Path) -> Result<Source, String> {
             continue;
         };
         recindex
-            .entry(normalize_path(&href))
+            .entry(key_path(&href))
             .or_insert(images.len() + 1);
         images.push(optimize_image(bytes));
     }
@@ -83,7 +84,7 @@ fn read_epub(path: &Path) -> Result<Source, String> {
     let cover_recindex = epub
         .manifest()
         .cover_image()
-        .and_then(|c| c.resource().key().value().map(normalize_path))
+        .and_then(|c| c.resource().key().value().map(key_path))
         .and_then(|b| recindex.get(&b).copied())
         .map(|rec| rec - 1);
 
@@ -103,7 +104,7 @@ fn read_epub(path: &Path) -> Result<Source, String> {
     let mut reader = epub.reader();
     while let Some(next) = reader.read_next() {
         let data = next.map_err(|e| format!("read spine: {e}"))?;
-        let href = normalize_path(
+        let href = key_path(
             data.manifest_entry()
                 .resource()
                 .key()
@@ -137,12 +138,7 @@ fn read_epub(path: &Path) -> Result<Source, String> {
     // Resolve each internal link to its target byte offset (id anchor if the
     // link had a #fragment, else the document start) and patch the placeholder.
     for link in &links {
-        let offset = link
-            .frag
-            .as_ref()
-            .and_then(|f| id_at.get(&(link.target.clone(), f.clone())).copied())
-            .or_else(|| doc_start.get(&link.target).copied())
-            .unwrap_or(0);
+        let offset = doc_offset(&link.target, link.frag.as_deref(), &doc_start, &id_at).unwrap_or(0);
         write_filepos(&mut html, link.digit_pos, offset);
     }
 
@@ -205,8 +201,18 @@ fn resolve_offset(
     id_at: &HashMap<(String, String), usize>,
 ) -> Option<usize> {
     let (target, frag) = internal_target(href, "")?;
-    frag.and_then(|f| id_at.get(&(target.clone(), f)).copied())
-        .or_else(|| doc_start.get(&target).copied())
+    doc_offset(&target, frag.as_deref(), doc_start, id_at)
+}
+
+/// Byte offset of `target`'s `frag` anchor, else of the document start.
+fn doc_offset(
+    target: &str,
+    frag: Option<&str>,
+    doc_start: &HashMap<String, usize>,
+    id_at: &HashMap<(String, String), usize>,
+) -> Option<usize> {
+    frag.and_then(|f| id_at.get(&(target.to_string(), f.to_string())).copied())
+        .or_else(|| doc_start.get(target).copied())
 }
 
 /// A rewritten internal link awaiting its resolved filepos.
@@ -433,13 +439,20 @@ fn normalize_path(path: &str) -> String {
 
 /// Resolve `href` (a path, no fragment) relative to the directory of the
 /// document at `base`; a leading `/` is container-absolute.
-/// ponytail: no percent-decoding (`%20` stays literal); add if an epub needs it.
+/// The href is percent-decoded, as rbook's manifest keys are (see `key_path`).
 fn resolve_path(base: &str, href: &str) -> String {
+    let href = percent_decode_str(href).decode_utf8_lossy();
     if href.starts_with('/') {
-        return normalize_path(href);
+        return normalize_path(&href);
     }
     let dir = base.rsplit_once('/').map_or("", |(d, _)| d);
     normalize_path(&format!("{dir}/{href}"))
+}
+
+/// Normalized, percent-decoded path of an rbook manifest key (which rbook
+/// percent-encodes).
+fn key_path(key: &str) -> String {
+    normalize_path(&percent_decode_str(key).decode_utf8_lossy())
 }
 
 /// Rewrite each `<img src="…">` to `<img recindex="000NN">`, resolving the src

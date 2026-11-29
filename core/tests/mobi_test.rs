@@ -116,3 +116,78 @@ fn same_named_chapters_in_different_folders_link_correctly() {
     assert!(text[filepos[0]..].starts_with("<h1>ALPHA"), "first link -> part-one");
     assert!(text[filepos[1]..].starts_with("<h1>BETA"), "second link -> part-two");
 }
+
+/// Build an EPUB whose spine is `intro` (OEBPS/Text/intro.xhtml, containing
+/// `intro_body`) then `two` (at `two_path` under OEBPS), plus a PNG at
+/// `png_path` under OEBPS; return the MOBI text record and image count.
+fn path_epub_text(intro_body: &str, two_path: &str, png_path: &str) -> String {
+    use std::io::Write;
+    let tmp = tempfile::tempdir().unwrap();
+    let epub = tmp.path().join("p.epub");
+    let mut z = zip::ZipWriter::new(std::fs::File::create(&epub).unwrap());
+    let stored = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Stored);
+    let enc = |p: &str| p.replace(' ', "%20").replace('(', "%28").replace(')', "%29");
+    let mut png = Vec::new();
+    image::RgbImage::new(2, 2)
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+    let opf = format!(
+        r#"<?xml version="1.0" encoding="utf-8"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="id">p</dc:identifier><dc:title>P</dc:title><dc:creator>T</dc:creator><dc:language>en</dc:language></metadata><manifest><item id="i" href="Text/intro.xhtml" media-type="application/xhtml+xml"/><item id="t" href="{}" media-type="application/xhtml+xml"/><item id="p" href="{}" media-type="image/png"/></manifest><spine><itemref idref="i"/><itemref idref="t"/></spine></package>"#,
+        enc(two_path),
+        enc(png_path)
+    );
+    let xhtml = |body: &str| format!("<html><body>{body}</body></html>").into_bytes();
+    let files: Vec<(String, Vec<u8>)> = vec![
+        ("mimetype".into(), b"application/epub+zip".to_vec()),
+        ("META-INF/container.xml".into(), br#"<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#.to_vec()),
+        ("OEBPS/content.opf".into(), opf.into_bytes()),
+        ("OEBPS/Text/intro.xhtml".into(), xhtml(intro_body)),
+        (format!("OEBPS/{two_path}"), xhtml("<h1>TWO</h1>")),
+        (format!("OEBPS/{png_path}"), png),
+    ];
+    for (name, content) in &files {
+        z.start_file(name.as_str(), stored).unwrap();
+        z.write_all(content).unwrap();
+    }
+    z.finish().unwrap();
+
+    let out = tmp.path().join("p.mobi");
+    katalog::mobi::epub_to_mobi(&epub.to_string_lossy(), &out.to_string_lossy()).unwrap();
+    let m = mobi::Mobi::from_path(&out).unwrap();
+    let recs = m.raw_records();
+    String::from_utf8_lossy(recs.records()[1].content).into_owned()
+}
+
+fn assert_link_and_image(text: &str) {
+    assert!(text.contains("recindex=\"00001\""), "image resolved");
+    let i = text.find("filepos=\"").expect("link kept");
+    let pos: usize = text[i + 9..i + 19].parse().unwrap();
+    assert!(text[pos..].starts_with("<h1>TWO"), "link -> second doc");
+}
+
+#[test]
+fn percent_encoded_hrefs_resolve_against_encoded_manifest_keys() {
+    let text = path_epub_text(
+        r#"<img src="../Img%20(1)/p.png"/><a href="../Img%20(1)/two.xhtml">go</a>"#,
+        "Img (1)/two.xhtml",
+        "Img (1)/p.png",
+    );
+    assert_link_and_image(&text);
+}
+
+#[test]
+fn unique_basename_resolves_case_mismatch_and_missing_dotdot() {
+    let text = path_epub_text(
+        r#"<img src="../images/p.png"/><a href="Pages/two.xhtml">go</a>"#,
+        "Pages/two.xhtml",
+        "Images/p.png",
+    );
+    assert_link_and_image(&text);
+    let text = path_epub_text(
+        r#"<img src="Images/p.png"/><a href="../pages/two.xhtml">go</a>"#,
+        "Pages/two.xhtml",
+        "Images/p.png",
+    );
+    assert_link_and_image(&text);
+}
