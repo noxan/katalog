@@ -48,6 +48,8 @@ extension ReviewSuggestion {
             // A series the book already has stays as spelled; it only gains the number.
             series = item.current.isEmpty ? keep : book.series
             index = index ?? item.newIndex
+        case .seriesSibling:
+            series = keep
         case .seriesJunk:
             series = nil
             index = nil

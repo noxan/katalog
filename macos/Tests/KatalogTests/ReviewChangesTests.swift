@@ -39,3 +39,12 @@ private func item(_ title: String? = nil, index: Double? = nil) -> ReviewItem {
     #expect(kept.series == "The Dune" && kept.seriesIndex == 2)
     #expect(found.edit(for: item(index: 2), book: book(series: "Dune", index: 2), keep: "Dune") == nil)
 }
+
+@Test func siblingSetsTheSeriesAndReplacesJunk() throws {
+    let sibling = ReviewSuggestion(key: "sibling:x", kind: .seriesSibling, options: ["Dune"], items: [item(index: nil)])
+    let edit = try #require(sibling.edit(for: item(index: nil), book: book(), keep: "Dune"))
+    #expect(edit.series == "Dune" && edit.seriesIndex == nil)
+    let junk = try #require(sibling.edit(for: item(index: nil), book: book(series: "NOVEL"), keep: "Dune"))
+    #expect(junk.series == "Dune")
+    #expect(sibling.edit(for: item(index: nil), book: book(series: "Dune"), keep: "Dune") == nil)
+}

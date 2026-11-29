@@ -16,7 +16,7 @@ struct ReviewCard: View {
     @State private var custom = false
     @State private var expanded = false
     /// Ungrouped, every book gets its own buttons instead of one decision for all.
-    @State private var grouped = true
+    @State private var grouped: Bool
 
     init(suggestion: ReviewSuggestion, books: [Int64: Book], model: ReviewModel, store: LibraryStore,
          onOpen: @escaping (Book) -> Void) {
@@ -26,6 +26,8 @@ struct ReviewCard: View {
         self.store = store
         self.onOpen = onOpen
         _keep = State(initialValue: suggestion.options.first ?? "")
+        // A guess from the author's other books: decide book by book.
+        _grouped = State(initialValue: suggestion.kind != .seriesSibling)
     }
 
     /// Which online match a book uses when its searches disagree; the first
@@ -124,7 +126,7 @@ struct ReviewCard: View {
     private var field: String? {
         switch suggestion.kind {
         case .authorSpelling, .authorSplit: return "Author"
-        case .seriesName, .seriesInTitle, .seriesFound, .seriesJunk: return "Series"
+        case .seriesName, .seriesInTitle, .seriesFound, .seriesSibling, .seriesJunk: return "Series"
         case .missingIdentity, .missingCover: return nil
         }
     }
@@ -137,7 +139,7 @@ struct ReviewCard: View {
             Text("No title or author").font(font)
         case .authorSplit, .seriesJunk:
             Text(keep).font(font)  // nothing to choose
-        case .authorSpelling, .seriesName, .seriesInTitle, .seriesFound:
+        case .authorSpelling, .seriesName, .seriesInTitle, .seriesFound, .seriesSibling:
             if custom {
                 TextField("Name", text: $keep)
                     .textFieldStyle(.roundedBorder).font(font).frame(maxWidth: 280)
@@ -160,6 +162,10 @@ struct ReviewCard: View {
         }
     }
 
+    private var author: String {
+        suggestion.items.lazy.compactMap { books[$0.bookId]?.authors.first }.first ?? "this author"
+    }
+
     private func subtitle(changed: Int, total: Int, setsSeries: Bool) -> String {
         func books(_ n: Int) -> String { "\(n) book\(n == 1 ? "" : "s")" }
         switch suggestion.kind {
@@ -179,6 +185,8 @@ struct ReviewCard: View {
                 : "Series name in the title · shortens the title of \(books(changed)); the series is already set"
         case .seriesFound:
             return "Found on Wikidata · sets the series of \(books(changed))"
+        case .seriesSibling:
+            return "Other books by \(author) are in this series"
         case .seriesJunk:
             return "Not a series · clears it from \(books(changed))"
         case .missingIdentity, .missingCover:
@@ -220,7 +228,7 @@ struct ReviewCard: View {
             Button("Show All \(changed.count) Books") { withAnimation { expanded = true } }
                 .buttonStyle(.link).font(.system(size: 12))
         }
-        if total > changed.count && ![.seriesInTitle, .seriesFound, .seriesJunk].contains(suggestion.kind) {
+        if total > changed.count && ![.seriesInTitle, .seriesFound, .seriesSibling, .seriesJunk].contains(suggestion.kind) {
             let rest = total - changed.count
             let waiting = all.filter { model.lookups[$0.id] == nil }.count
             Text(suggestion.kind != .missingIdentity

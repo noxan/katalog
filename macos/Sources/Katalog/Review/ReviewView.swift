@@ -58,7 +58,7 @@ struct ReviewView: View {
 
     private static let sections: [(title: String, kinds: [ReviewKind])] = [
         ("Authors", [.authorSpelling, .authorSplit]),
-        ("Series", [.seriesName, .seriesInTitle, .seriesFound, .seriesJunk]),
+        ("Series", [.seriesName, .seriesInTitle, .seriesFound, .seriesSibling, .seriesJunk]),
         ("Incomplete", [.missingIdentity, .missingCover]),
     ]
 
