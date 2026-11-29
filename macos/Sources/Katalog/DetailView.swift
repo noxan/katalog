@@ -22,28 +22,29 @@ struct DetailView: View {
     @State private var expanded = false   // description shown in full
     @State private var editFocus: EditView.Field?
     @State private var confirmingRemoval = false
+    @State private var heroTint = Self.neutralHero
 
     var body: some View {
-        ZStack {
-            // Ambient backdrop: the book's own cover, blurred — the only color in the room.
-            CoverImage(path: book.coverPath)
-                .frame(width: 560, height: 500)
-                .clipped()
-                .blur(radius: 70)
-                .opacity(0.9)
-            // ponytail: a nil cover just blurs the neutral placeholder — a soft wash, no branch needed.
-
-            // One calm frosted surface the content sits directly on. Replaces per-section boxes.
-            Rectangle().fill(.regularMaterial)
-
-            content
+        ScrollView {
+            VStack(spacing: 0) {
+                hero
+                lower
+            }
         }
-        .frame(width: 560, height: 500)
-        .overlay(alignment: .leading) { navButton(-1) }
-        .overlay(alignment: .trailing) { navButton(1) }
+        .background(Theme.bg)
+        .frame(width: 760, height: 640)
+        // ponytail: nav/chrome float over the sheet (fixed while scrolling); nav is centered on a nominal hero height.
+        .overlay(alignment: .topLeading) { navButton(-1).frame(height: 380) }
+        .overlay(alignment: .topTrailing) { navButton(1).frame(height: 380) }
+        .overlay(alignment: .topLeading) { closeButton }
         .overlay(alignment: .topTrailing) { chrome }
         .contextMenu { menuItems }
         .onChange(of: book.id) { status = nil; expanded = false }
+        .task(id: book.coverPath) {
+            let path = book.coverPath
+            let color = await Task.detached { path.flatMap { heroColor(forCover: $0) } }.value
+            heroTint = color.map(Color.init(nsColor:)) ?? Self.neutralHero
+        }
         .task(id: book.id) {
             let id = book.id
             if let updated = try? await store.cachePageCount(book), book.id == id { book = updated }
@@ -65,56 +66,62 @@ struct DetailView: View {
         }
     }
 
-    private var content: some View {
+    private static let neutralHero = Color(white: 0.22)
+
+    // MARK: Hero — cover-colored band, always dark-scheme so text stays white
+
+    private var hero: some View {
         #if DEBUG
         _ = DescriptionHTMLCheck.run
         #endif
-        return VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .top, spacing: Theme.spacing) {
-                leftColumn
-                rightColumn
-            }
+        return HStack(alignment: .top, spacing: 32) {
+            leftColumn
+            rightColumn
+        }
+        .padding(.horizontal, 64)
+        .padding(.top, 64)
+        .padding(.bottom, 32)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(LinearGradient(colors: [heroTint.mix(with: .white, by: 0.12), heroTint],
+                                   startPoint: .top, endPoint: .bottom))
+        .environment(\.colorScheme, .dark)
+    }
 
+    // MARK: Lower — description, follows system appearance
+
+    private var lower: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Description").font(.system(size: 20, weight: .semibold, design: .serif))
             if let desc = book.description, !desc.isEmpty {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(renderedDescription(desc)).font(.callout).lineSpacing(2).foregroundStyle(Theme.text)
-                            .lineLimit(expanded ? nil : 6)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        // ponytail: character count stands in for "is it actually truncated".
-                        if desc.count > 400 {
-                            Button(expanded ? "Less" : "More") { expanded.toggle() }
-                                .buttonStyle(.plain).font(.callout).foregroundStyle(Theme.accent)
-                        }
-                    }
+                Text(renderedDescription(desc)).font(.body).lineSpacing(3)
+                    .lineLimit(expanded ? nil : 6)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                // ponytail: character count stands in for "is it actually truncated".
+                if desc.count > 400 {
+                    Button(expanded ? "Less" : "More") { expanded.toggle() }
+                        .buttonStyle(.plain).foregroundStyle(Theme.accent)
                 }
             } else {
                 placeholder("Add description…", .description)
-                    .font(.callout)
             }
-
-            if let status {
-                Text(status).font(.caption).foregroundStyle(Theme.subtle)
-            }
-
-            Spacer(minLength: 0)
         }
-        .padding(Theme.spacing * 1.6)
+        .padding(32)
+        .frame(maxWidth: .infinity, minHeight: 200, alignment: .topLeading)
     }
 
-    // MARK: Left — cover + primary action
+    // MARK: Left — cover
 
     private var leftColumn: some View {
         CoverImage(path: book.coverPath, title: book.title,
-                   authors: book.authors.joined(separator: ", "))
-            .frame(width: Theme.coverWidth, height: Theme.coverHeight)
+                   authors: book.authors.joined(separator: ", "), maxPixel: 600)
+            .frame(width: 200, height: 300)
             .background(Theme.surface)
-            .clipShape(RoundedRectangle(cornerRadius: Theme.radius))
+            .clipShape(RoundedRectangle(cornerRadius: 6))
             .overlay(
-                RoundedRectangle(cornerRadius: Theme.radius)
+                RoundedRectangle(cornerRadius: 6)
                     .strokeBorder(dropTargeted ? Theme.accent : .clear, lineWidth: 3)
             )
-            .shadow(color: .black.opacity(0.5), radius: 18, y: 12)
+            .shadow(color: .black.opacity(0.45), radius: 24, y: 14)
             .dropDestination(for: URL.self) { urls, _ in
                 guard let url = urls.first, let data = try? Data(contentsOf: url),
                       NSImage(data: data) != nil else { return false }
@@ -140,60 +147,99 @@ struct DetailView: View {
         }
     }
 
-    // MARK: Right — title + aligned metadata
+    // MARK: Right — series, title, authors, cards
 
     private var rightColumn: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 8) {
+            seriesEyebrow
             Text(book.title)
-                .font(.title2).fontWeight(.semibold).tracking(-0.3)
-                .foregroundStyle(Theme.text)
-            HStack(spacing: 0) {
-                ForEach(Array(book.authors.enumerated()), id: \.offset) { i, author in
+                .font(.system(size: 30, weight: .bold, design: .serif))
+                .foregroundStyle(.white)
+                .fixedSize(horizontal: false, vertical: true)
+            ForEach(book.authors, id: \.self) { author in
+                HStack(spacing: 4) {
                     FilterLink(text: author) { filter(author) }
-                    if i < book.authors.count - 1 { Text(", ") }
+                    Image(systemName: "chevron.right").font(.caption.weight(.semibold))
                 }
+                .font(.title3).foregroundStyle(.white.opacity(0.85))
             }
-            .font(.body).foregroundStyle(Theme.subtle)
+            let meta = [book.language, book.publisher].compactMap { $0 }.filter { !$0.isEmpty }
+            if !meta.isEmpty {
+                Text(meta.joined(separator: " • ")).font(.subheadline).foregroundStyle(.white.opacity(0.7))
+            }
+            formatCard.padding(.top, 12)
+            if let status {
+                Text(status).font(.caption).foregroundStyle(.white.opacity(0.7))
+            }
+            detailsCard
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
 
-            Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 16, verticalSpacing: 10) {
-                ForEach(metadataRows, id: \.0) { label, value, field in
+    @ViewBuilder private var seriesEyebrow: some View {
+        if let series = book.series, !series.isEmpty {
+            let pos = book.seriesIndex.map { "BOOK \(EditView.formatIndex($0)), " } ?? ""
+            Button { filter(series) } label: { eyebrow("\(pos)\(series.uppercased()) ›") }
+                .buttonStyle(.plain).pointerStyle(.link)
+                .foregroundStyle(.white.opacity(0.6))
+        } else {
+            Button { edit(.series) } label: { eyebrow("ADD SERIES…") }
+                .buttonStyle(.plain).foregroundStyle(.white.opacity(0.35))
+        }
+    }
+
+    private func eyebrow(_ text: String) -> some View {
+        Text(text).font(.caption.weight(.semibold)).tracking(1).underline()
+    }
+
+    private var formatCard: some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(book.format.uppercased()).font(.headline)
+                Text(["Added \(formattedAdded)", pagesText].compactMap { $0 }.joined(separator: " • "))
+                    .font(.subheadline).foregroundStyle(.white.opacity(0.7))
+            }
+            Spacer(minLength: 12)
+            transferSection
+        }
+        .card()
+    }
+
+    private var detailsCard: some View {
+        HStack(alignment: .top) {
+            Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 16, verticalSpacing: 6) {
+                ForEach(detailRows, id: \.0) { label, value, field in
                     GridRow {
-                        Text(label).foregroundStyle(Theme.subtle)
-                        if value.isEmpty, let field {
+                        Text(label).foregroundStyle(.white.opacity(0.6))
+                        if value.isEmpty {
                             placeholder("Add \(label.lowercased())…", field)
-                        } else if label == "Series", let series = book.series {
-                            FilterLink(text: value) { filter(series) }.foregroundStyle(Theme.text)
                         } else {
-                            Text(value).foregroundStyle(Theme.text).textSelection(.enabled)
+                            Text(value).textSelection(.enabled)
                         }
                     }
                 }
             }
             .font(.subheadline)
-            .padding(.top, 16)
-
-            transferSection.padding(.top, 16)
-
-            Spacer(minLength: 0)
+            Spacer(minLength: 12)
+            Button {
+                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: book.filePath)])
+            } label: { Text("Show in Finder ›") }
+                .buttonStyle(.plain).font(.subheadline).pointerStyle(.link)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .card()
     }
 
-    /// Metadata rows; an empty editable value (with its field) renders as an "Add…" placeholder.
-    private var metadataRows: [(String, String, EditView.Field?)] {
-        let pos = book.seriesIndex.map { " #\(EditView.formatIndex($0))" } ?? ""
-        let series = book.series.flatMap { $0.isEmpty ? nil : $0 + pos } ?? ""
-        let pageValue = book.pageCount > 0 ? "\(book.pageCount)" :
-                        book.pageCount < 0 ? "~\(-book.pageCount)" : ""
-        return [
-            ("Series", series, .series),
-            ("Publisher", book.publisher ?? "", .publisher),
-            ("Format", book.format.uppercased(), nil),
-            ("Language", book.language ?? "", .language),
-            ("ISBN", book.isbn ?? "", .isbn),
-            ("Pages", pageValue, nil),
-            ("Added", formattedAdded, nil),
-        ]
+    /// ISBN always; publisher/language only while empty (otherwise the meta line above shows them).
+    private var detailRows: [(String, String, EditView.Field)] {
+        [("Publisher", book.publisher ?? "", .publisher),
+         ("Language", book.language ?? "", .language),
+         ("ISBN", book.isbn ?? "", .isbn)]
+            .filter { $0.1.isEmpty || $0.0 == "ISBN" }
+    }
+
+    private var pagesText: String? {
+        book.pageCount > 0 ? "\(book.pageCount) Pages" :
+        book.pageCount < 0 ? "~\(-book.pageCount) Pages" : nil
     }
 
     private func placeholder(_ text: String, _ field: EditView.Field) -> some View {
@@ -223,7 +269,7 @@ struct DetailView: View {
         return book.addedAt
     }
 
-    // MARK: Chrome — close + overflow menu
+    // MARK: Chrome — close, edit + overflow menu
 
     /// Use exactly the same ordering preferences as the main grid. Grouping's
     /// sorter includes its group order, so navigation also crosses series and
@@ -245,16 +291,15 @@ struct DetailView: View {
         let disabled = delta < 0 ? (i ?? 0) <= 0
                                  : i.map { $0 >= ordered.count - 1 } ?? true
         return Button { step(delta) } label: {
-            Image(systemName: delta < 0 ? "chevron.backward.circle.fill" : "chevron.forward.circle.fill")
+            Image(systemName: delta < 0 ? "chevron.compact.left" : "chevron.compact.right")
         }
         .buttonStyle(.plain)
-        .font(.largeTitle)
-        .symbolRenderingMode(.hierarchical)
-        .foregroundStyle(.secondary)
+        .font(.system(size: 40, weight: .ultraLight))
+        .foregroundStyle(.white)
         .keyboardShortcut(delta < 0 ? .leftArrow : .rightArrow, modifiers: [])
         .disabled(disabled)
         .help(delta < 0 ? "Previous book" : "Next book")
-        .padding(Theme.spacing)
+        .padding(.horizontal, 12)
         .frame(maxHeight: .infinity)   // tall hover strip along the edge
         .contentShape(Rectangle())
         .opacity(disabled ? 0 : hoverSide == delta ? 1 : 0.35)
@@ -262,27 +307,37 @@ struct DetailView: View {
         .onHover { hoverSide = $0 ? delta : 0 }
     }
 
+    private var closeButton: some View {
+        Button { dismiss() } label: {
+            Image(systemName: "xmark").font(.system(size: 12, weight: .bold))
+                .frame(width: 30, height: 30)
+                .background(.white.opacity(0.15), in: Circle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(.white.opacity(0.9))
+        .keyboardShortcut(.cancelAction)
+        .padding(16)
+    }
+
     private var chrome: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 0) {
+            Button { edit() } label: {
+                Image(systemName: "pencil").frame(width: 36, height: 30)
+            }
+            .buttonStyle(.plain)
             Menu {
                 menuItems
             } label: {
-                Image(systemName: "ellipsis.circle.fill")
+                Image(systemName: "ellipsis").frame(width: 36, height: 30)
             }
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
             .fixedSize()
-
-            Button { dismiss() } label: {
-                Image(systemName: "xmark.circle.fill")
-            }
-            .buttonStyle(.plain)
-            .keyboardShortcut(.cancelAction)
         }
-        .font(.title2)
-        .symbolRenderingMode(.hierarchical)
-        .foregroundStyle(.secondary)
-        .padding(Theme.spacing)
+        .font(.system(size: 13, weight: .semibold))
+        .foregroundStyle(.white.opacity(0.9))
+        .background(.white.opacity(0.15), in: Capsule())
+        .padding(16)
     }
 
     @ViewBuilder private var menuItems: some View {
@@ -309,32 +364,26 @@ struct DetailView: View {
 
     @ViewBuilder private var transferSection: some View {
         if kindle.devices.isEmpty {
-            Label("Connect a Kindle to transfer", systemImage: "cable.connector.horizontal")
-                .font(.caption).foregroundStyle(Theme.subtle)
-                .multilineTextAlignment(.center)
+            Text("Connect a Kindle to send").font(.caption).foregroundStyle(.white.opacity(0.5))
         } else {
             let working = kindle.busy(book)
             ForEach(kindle.devices) { dev in
                 if kindle.onDevice(book) {
-                    // Present/settled state: secondary bordered button, accent
-                    // checkmark. The menu chevron keeps it reading as interactive.
                     Menu {
                         Button(role: .destructive) { remove(from: dev) } label: {
                             Label("Remove from \(dev.name)", systemImage: "trash")
                         }
                     } label: {
-                        // Explicit HStack: a Menu's `.button` style collapses
-                        // Label's icon/title spacing, so it wouldn't match the
-                        // Send button. 6pt mirrors Label's default.
                         HStack(spacing: 6) {
                             if working { ProgressView().controlSize(.small) }
-                            else { Image(systemName: "checkmark.circle.fill").foregroundStyle(Theme.accent) }
+                            else { Image(systemName: "checkmark") }
                             Text(working ? "Removing…" : "On \(dev.name)")
                         }
+                        .capsuleLabel(fill: .white.opacity(0.2), text: .white)
                     }
                     .menuStyle(.button)
-                    .buttonStyle(.bordered)
-                    .controlSize(.large)
+                    .buttonStyle(.plain)
+                    .menuIndicator(.hidden)
                     .fixedSize()
                     .disabled(working)
                 } else if kindle.scanning {
@@ -343,20 +392,16 @@ struct DetailView: View {
                     Label {
                         Text("Checking \(dev.name)…")
                     } icon: { ProgressView().controlSize(.small) }
-                        .font(.subheadline).foregroundStyle(Theme.subtle)
+                        .font(.subheadline).foregroundStyle(.white.opacity(0.7))
                 } else {
-                    // Primary call-to-action: filled accent button, same height.
                     Button { send(to: dev) } label: {
-                        Label {
-                            Text(working ? "Converting…" : "Send to \(dev.name)")
-                        } icon: {
+                        HStack(spacing: 6) {
                             if working { ProgressView().controlSize(.small) }
-                            else { Image(systemName: "arrow.right.circle.fill") }
+                            Text(working ? "Converting…" : "Send to \(dev.name)")
                         }
+                        .capsuleLabel(fill: .white, text: .black.opacity(0.85))
                     }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.large)
-                    .tint(Theme.accent)
+                    .buttonStyle(.plain)
                     .fixedSize()
                     .disabled(working)
                 }
@@ -386,5 +431,22 @@ private struct FilterLink: View {
             .underline(hovering)
             .pointerStyle(.link)
             .onHover { hovering = $0 }
+    }
+}
+
+private extension View {
+    /// Translucent rounded panel on the hero.
+    func card() -> some View {
+        padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.white.opacity(0.13), in: RoundedRectangle(cornerRadius: 14))
+            .foregroundStyle(.white)
+    }
+
+    func capsuleLabel(fill: Color, text: Color) -> some View {
+        font(.subheadline.weight(.semibold))
+            .foregroundStyle(text)
+            .padding(.horizontal, 16).padding(.vertical, 7)
+            .background(fill, in: Capsule())
     }
 }
