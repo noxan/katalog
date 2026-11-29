@@ -226,12 +226,19 @@ actor SeriesLookup {
         return entry.works
     }
 
-    /// What is already known about a book, without asking: `nil` when a search is missing.
-    func known(_ book: Book, title: String) -> (found: OnlineSeries?, complete: Bool) {
-        switch SeriesMatch.resolve(book, title: title, works: cached) {
-        case .need: (nil, false)
-        case .done(let found): (found, true)
+    /// What the cache says about each book without asking: what it found, and
+    /// the books it knows nothing about yet.
+    func known(_ items: [(book: Book, title: String)]) -> (found: [OnlineSeries], todo: [(book: Book, title: String)]) {
+        var found: [OnlineSeries] = []
+        var todo: [(book: Book, title: String)] = []
+        for item in items {
+            switch SeriesMatch.resolve(item.book, title: item.title, works: cached) {
+            case .need: todo.append(item)
+            case .done(let series?): found.append(series)
+            case .done(nil): break
+            }
         }
+        return (found, todo)
     }
 
     /// Run the searches the book still needs. Throws when Wikidata cannot be

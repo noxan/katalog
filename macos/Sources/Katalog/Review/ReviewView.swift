@@ -31,6 +31,23 @@ struct ReviewToggle: View {
     }
 }
 
+/// Looks the library's books up on Wikidata for their series; never automatic.
+private struct FindSeriesButton: View {
+    @ObservedObject var model: ReviewModel
+    @ObservedObject var store: LibraryStore
+
+    var body: some View {
+        if let (done, total) = model.seriesProgress {
+            Text("\(done) of \(total)").font(.system(size: 11)).foregroundStyle(Theme.subtle).monospacedDigit()
+            Button("Stop") { model.stopSeries() }.controlSize(.small)
+        } else {
+            Button("Find Series Online") { model.findSeries(in: store) }
+                .controlSize(.small)
+                .help("Look up the books' titles and authors on Wikidata to find the series they belong to.")
+        }
+    }
+}
+
 /// The library regrouped by what could be fixed. One card is one decision.
 struct ReviewView: View {
     @ObservedObject var model: ReviewModel
@@ -56,6 +73,7 @@ struct ReviewView: View {
                 if !model.skipped.isEmpty {
                     Button("Show Skipped") { withAnimation { model.restoreSkipped() } }
                 }
+                HStack { FindSeriesButton(model: model, store: store) }
             }
         } else {
             let books = Dictionary(uniqueKeysWithValues: store.books.map { ($0.id, $0) })
@@ -70,12 +88,19 @@ struct ReviewView: View {
                     }
                     ForEach(Self.sections, id: \.title) { section in
                         let group = open.filter { section.kinds.contains($0.kind) }
-                        if !group.isEmpty {
-                            Text("\(section.title)  \(group.count)")
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(Theme.subtle)
-                                .textCase(.uppercase)
-                                .padding(.top, 8)
+                        let series = section.title == "Series"
+                        if !group.isEmpty || series {
+                            HStack(spacing: 10) {
+                                Text(group.isEmpty ? section.title : "\(section.title)  \(group.count)")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(Theme.subtle)
+                                    .textCase(.uppercase)
+                                if series { FindSeriesButton(model: model, store: store) }
+                            }
+                            .padding(.top, 8)
+                            if series, let note = model.seriesNote {
+                                Text(note).font(.system(size: 11)).foregroundStyle(Theme.subtle)
+                            }
                             ForEach(group) { suggestion in
                                 Group {
                                     switch suggestion.kind {
