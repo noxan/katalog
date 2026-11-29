@@ -493,9 +493,11 @@ fn series_in_titles(books: &[Book], taken: &[i64]) -> Vec<ReviewSuggestion> {
         let Some(InTitle { name, index, title }) = parse_series_title(book, &library) else { continue };
         let key = series_key(&name);
         // A kept title has nothing left to change once the series is recorded.
-        let done = book.series_index.is_some()
-            && book.series.as_deref().is_some_and(|s| series_key(s) == key);
-        if key.is_empty() || (title.is_none() && done) {
+        // Nor when it has another series and a number: nothing to add there.
+        let numbered = book.series_index.is_some()
+            && (has_series(book) && title.is_none()
+                || book.series.as_deref().is_some_and(|s| series_key(s) == key));
+        if key.is_empty() || (title.is_none() && numbered) {
             continue;
         }
         let entry = groups.entry(key).or_insert((name, Vec::new(), Vec::new()));
@@ -983,6 +985,13 @@ mod tests {
         assert!(parsed("Winter's Gifts: The Brand New Rivers Of London Novella", &rivers).is_some());
         let diaries = [book(9, "All Systems Red", &["Frank Herbert"], Some("The Murderbot Diaries"))];
         assert!(parsed("Artificial Condition--The Murderbot Diaries", &diaries).is_some());
+    }
+
+    #[test]
+    fn a_kept_title_is_skipped_for_a_book_with_another_series_and_number() {
+        let mut b = book(1, "Saga Vol. 1", &["Brian K. Vaughan"], Some("Other"));
+        b.series_index = Some(3.0);
+        assert!(of(ReviewKind::SeriesInTitle, &[b]).is_empty());
     }
 
     #[test]
