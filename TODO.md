@@ -4,9 +4,6 @@ From the November 2026 codebase review. IDs match the review discussion.
 
 ## Usability
 
-- [ ] **U2: Detect Kindles by structure.** `isKindle` (`KindleWatcher.swift`) matches
-  "kindle" in the volume name, so a renamed Kindle is missed and "Kindle Backup"
-  is matched. Check for `documents/` and `system/` at the volume root instead.
 - [ ] **U6: Reference mode under the sandbox.** Books imported with "Copy files to
   library" off have no saved bookmark, so edit and send fail with "file missing"
   after a relaunch. Decide: (a) store a security-scoped bookmark per referenced

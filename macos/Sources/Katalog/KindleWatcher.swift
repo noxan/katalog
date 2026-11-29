@@ -39,7 +39,7 @@ private func deviceSanitize(_ s: String) -> String {
     return trimmed.isEmpty ? "_" : String(trimmed.prefix(120))
 }
 
-/// Watches mounted volumes for Kindles (a volume with a `documents/` folder).
+/// Watches mounted volumes for Kindles (a volume with `documents/` and `system/` folders).
 /// Detection + copy live here — inherently platform-specific, so Foundation
 /// owns them; the core just hands us the validated source path.
 final class KindleWatcher: NSObject, ObservableObject {
@@ -317,7 +317,13 @@ final class KindleWatcher: NSObject, ObservableObject {
     }
 
     private func isKindle(_ vol: URL) -> Bool {
-        vol.lastPathComponent.lowercased().contains("kindle")
+        // Structural, not by name: a renamed Kindle still has both folders.
+        let fm = FileManager.default
+        func isDir(_ name: String) -> Bool {
+            var d: ObjCBool = false
+            return fm.fileExists(atPath: vol.appendingPathComponent(name).path, isDirectory: &d) && d.boolValue
+        }
+        return isDir("documents") && isDir("system")
     }
 
     @MainActor private func requestAccess(to device: Device) -> Device? {
