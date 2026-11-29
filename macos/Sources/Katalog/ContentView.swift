@@ -74,6 +74,8 @@ struct ContentView: View {
                 // Calm, not just soft: heavy blur, muted color and darker, all ramped together
                 // so busy covers recede into a quiet wash behind the card.
                 .blur(radius: detail == nil ? 0 : 60)
+                // The toolbar's scroll-edge shade ends in a hard band over the blur; drop it while a book is open.
+                .scrollEdgeEffectHidden(detail != nil, for: .top)
                 .saturation(detail == nil ? 1 : 0.55)
                 .brightness(detail == nil ? 0 : -0.22)
                 .allowsHitTesting(detail == nil)
