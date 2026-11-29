@@ -27,6 +27,7 @@ struct DetailView: View {
     @State private var expanded = false   // description shown in full
     @FocusState private var focus: BookDraft.Field?
     @State private var showingSearch = false
+    @State private var slideEdge: Edge = .trailing   // side the next card slides in from
     @State private var showingProposal = false
     @State private var confirmingDiscard = false
     @State private var closeAfterDiscard = false
@@ -107,6 +108,8 @@ struct DetailView: View {
                 hero
                 lower
             }
+            .id(book.id)
+            .transition(reduceMotion ? .opacity : .push(from: slideEdge))
         }
         .background(Theme.bg)
         .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
@@ -500,8 +503,15 @@ struct DetailView: View {
     }
 
     private func show(_ next: Book) {
-        book = next
-        if draft != nil { draft = BookDraft(book: next, library: store.books) }
+        let forward = (index ?? 0) < (ordered.firstIndex { $0.id == next.id } ?? 0)
+        slideEdge = forward ? .trailing : .leading
+        // The transition edge must be rendered before the swap, so change the book on the next turn.
+        DispatchQueue.main.async {
+            withAnimation(reduceMotion ? .easeInOut(duration: 0.2) : .smooth(duration: 0.35)) {
+                book = next
+                if draft != nil { draft = BookDraft(book: next, library: store.books) }
+            }
+        }
     }
 
     private func go(_ delta: Int) {
