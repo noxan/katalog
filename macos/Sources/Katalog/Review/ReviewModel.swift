@@ -49,11 +49,13 @@ final class ReviewModel: ObservableObject {
         return suggestion.kind == .missingCover ? all.filter { $0.coverPath != nil } : all
     }
 
-    func refresh(from store: LibraryStore) async {
+    /// `cancellable`: a cancelled caller (the view going away) drops the result.
+    /// The series lookup's last refresh opts out, so Stop still shows what was found.
+    func refresh(from store: LibraryStore, cancellable: Bool = true) async {
         // A card being applied settles the list itself, in one step.
         guard progress.isEmpty else { return }
         let fresh = await suggest(store)
-        guard !Task.isCancelled, progress.isEmpty else { return }
+        guard !(cancellable && Task.isCancelled), progress.isEmpty else { return }
         withAnimation(Self.settle) { suggestions = fresh }
     }
 
@@ -113,7 +115,7 @@ final class ReviewModel: ObservableObject {
             }
             seriesProgress = nil
             seriesTask = nil
-            await refresh(from: store)
+            await refresh(from: store, cancellable: false)
         }
     }
 
