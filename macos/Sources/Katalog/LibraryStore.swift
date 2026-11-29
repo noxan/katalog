@@ -64,6 +64,7 @@ struct ImportReport {
 @MainActor
 final class LibraryStore: ObservableObject {
     @Published private(set) var books: [Book] = []
+    @Published var bookToReveal: Int64?
 
     /// Where imported epubs are stored. Changing it re-opens the library. Set it
     /// through `changeBooksDir` so the bookmark stays in step.
@@ -211,19 +212,22 @@ final class LibraryStore: ObservableObject {
         activeImports += 1
         defer { activeImports -= 1 }
         let (lib, copy, organize) = (self.lib, copyOnImport, keepOrganized)
-        let failed = await Task.detached(priority: .userInitiated) { () -> [ImportReport.Failure] in
-            urls.compactMap { url in
+        let (lastID, failed) = await Task.detached(priority: .userInitiated) {
+            var lastID: Int64?
+            var failed: [ImportReport.Failure] = []
+            for url in urls {
                 let scoped = url.startAccessingSecurityScopedResource()
                 defer { if scoped { url.stopAccessingSecurityScopedResource() } }
                 do {
-                    _ = try lib.import(epubPath: url.path, copy: copy, organize: organize)
-                    return nil
+                    lastID = try lib.import(epubPath: url.path, copy: copy, organize: organize).id
                 } catch {
-                    return .init(name: url.lastPathComponent, reason: error.localizedDescription)
+                    failed.append(.init(name: url.lastPathComponent, reason: error.localizedDescription))
                 }
             }
+            return (lastID, failed)
         }.value
         refresh()  // one list() for the whole batch, not one per book
+        if let lastID { bookToReveal = lastID }
         report(imported: urls.count - failed.count, failed: failed)
     }
 
@@ -291,13 +295,17 @@ final class LibraryStore: ObservableObject {
         var prompts: [DuplicatePrompt] = []
         var failed: [ImportReport.Failure] = []
         var imported = 0
+        var lastID: Int64?
         for (url, outcome) in zip(urls, outcomes) {
             switch outcome {
-            case .imported: imported += 1
+            case .imported(let id):
+                imported += 1
+                lastID = id
             case .duplicate(let hit): prompts.append(DuplicatePrompt(url: url, hit: hit))
             case .failed(let reason): failed.append(.init(name: url.lastPathComponent, reason: reason))
             }
         }
+        if let lastID { bookToReveal = lastID }
         report(imported: imported, failed: failed)
         return prompts
     }

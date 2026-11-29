@@ -33,6 +33,7 @@ struct ContentView: View {
     @State private var prompts: [DuplicatePrompt] = []
     @State private var pendingRemoval: Book?
     @State private var searchText = ""
+    @State private var highlightedBook: Int64?
     @AppStorage("gridStyle") private var gridStyle: GridStyle = .compact
     @AppStorage("sortOrder") private var sortOrder: SortOrder = .dateAdded
     @AppStorage("grouping") private var grouping: Grouping = .series
@@ -52,23 +53,7 @@ struct ContentView: View {
                 // make the artwork appear too high instead of truly centered.
                 emptyState
             } else {
-                ScrollView {
-                    if visibleBooks.isEmpty {
-                        ContentUnavailableView.search(text: searchText)
-                            .frame(maxWidth: .infinity, minHeight: 400)
-                    } else {
-                        LazyVGrid(columns: columns, spacing: Theme.spacing) {
-                            ForEach(visibleBooks) { book in
-                                Button { sheet = .detail(book) } label: {
-                                    BookCell(book: book, onDevice: kindle.onDevice(book), style: gridStyle)
-                                }
-                                .buttonStyle(.plain)
-                                    .contextMenu { bookMenu(book) }
-                            }
-                        }
-                        .padding(Theme.spacing)
-                    }
-                }
+                libraryGrid
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -184,18 +169,59 @@ struct ContentView: View {
         }
     }
 
+    private var libraryGrid: some View {
+        let books = visibleBooks
+        let target = store.bookToReveal.flatMap { id in books.contains { $0.id == id } ? id : nil }
+        return ScrollViewReader { proxy in
+            ScrollView {
+                if books.isEmpty {
+                    ContentUnavailableView.search(text: searchText)
+                        .frame(maxWidth: .infinity, minHeight: 400)
+                } else {
+                    LazyVGrid(columns: columns, spacing: Theme.spacing) {
+                        ForEach(books) { book in
+                            Button { sheet = .detail(book) } label: {
+                                BookCell(book: book, onDevice: kindle.onDevice(book), style: gridStyle,
+                                         highlighted: book.id == highlightedBook)
+                            }
+                            .buttonStyle(.plain)
+                            .contextMenu { bookMenu(book) }
+                            .id(book.id)
+                        }
+                    }
+                    .padding(Theme.spacing)
+                }
+            }
+            .onChange(of: target, initial: true) {
+                guard let target else { return }
+                proxy.scrollTo(target, anchor: .center)
+                highlightedBook = target
+                store.bookToReveal = nil
+            }
+        }
+        .task(id: highlightedBook) {
+            guard highlightedBook != nil else { return }
+            do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            highlightedBook = nil
+        }
+        .onChange(of: store.bookToReveal, initial: true) {
+            guard let id = store.bookToReveal, !searchText.isEmpty,
+                  let book = store.books.first(where: { $0.id == id }),
+                  !matchesSearch(book, query: searchText.trimmingCharacters(in: .whitespacesAndNewlines)) else { return }
+            searchText = ""
+        }
+    }
+
     private var visibleBooks: [Book] {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { return ordered }
-        // Short-circuit per field: building a combined array per book ran on
-        // every render/keystroke.
-        return ordered.filter { book in
-            book.title.localizedStandardContains(query)
-                || book.authors.contains { $0.localizedStandardContains(query) }
-                || [book.series, book.publisher, book.isbn].contains {
-                    $0?.localizedStandardContains(query) == true
-                }
-        }
+        return ordered.filter { matchesSearch($0, query: query) }
+    }
+
+    private func matchesSearch(_ book: Book, query: String) -> Bool {
+        return query.isEmpty || book.title.localizedStandardContains(query)
+            || book.authors.contains { $0.localizedStandardContains(query) }
+            || [book.series, book.publisher, book.isbn].contains { $0?.localizedStandardContains(query) == true }
     }
 
     /// "+" while idle. During an import it becomes a progress ring that
@@ -540,6 +566,7 @@ struct BookCell: View {
     let book: Book
     var onDevice: Bool = false
     var style: GridStyle = .compact
+    var highlighted = false
     @State private var hover = false
 
     private var authors: String { book.authors.joined(separator: ", ") }
@@ -576,6 +603,9 @@ struct BookCell: View {
                     }
                 }
                 .clipShape(RoundedRectangle(cornerRadius: Theme.radius))
+                .overlay {
+                    if highlighted { RoundedRectangle(cornerRadius: Theme.radius).strokeBorder(Theme.accent, lineWidth: 3) }
+                }
                 .animation(.easeInOut(duration: 0.15), value: hover)
 
             if style == .compact {
