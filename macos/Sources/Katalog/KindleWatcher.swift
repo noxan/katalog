@@ -464,7 +464,12 @@ final class KindleWatcher: NSObject, ObservableObject {
             // The cache only nominates candidates (parsing every file made remove
             // slow). A stale or forged entry must not delete a different book, so
             // re-derive keys from the live file and apply the match rule to those.
-            let cached = Set(index[key]?.keys ?? [])
+            // Trust the entry only while size and mtime still match the file.
+            let vals = try? file.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
+            let size = Int64(vals?.fileSize ?? 0)
+            let mtime = Int64(vals?.contentModificationDate?.timeIntervalSince1970 ?? 0)
+            let fresh = index[key].flatMap { $0.size == size && $0.mtime == mtime ? $0 : nil }
+            let cached = Set(fresh?.keys ?? [])
             guard cached.isEmpty ? true : !cached.isDisjoint(with: keys) else { continue }
             guard let live = try? fileKeys(path: file.path) else { continue }
             let fileK = Set(live)
