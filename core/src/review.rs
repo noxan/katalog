@@ -142,6 +142,13 @@ fn same_author(a: &str, b: &str) -> bool {
     a == b || (a.chars().count().min(b.chars().count()) >= 6 && within_one_edit(a, b))
 }
 
+/// Whether two spellings can be one person, for judging an online match.
+#[uniffi::export]
+pub fn same_person(a: String, b: String) -> bool {
+    let (a, b) = (author_key(&a), author_key(&b));
+    !a.is_empty() && same_author(&a, &b)
+}
+
 /// Every distinct author name with the books carrying it, in name order.
 fn books_by_author(books: &[Book]) -> BTreeMap<&str, Vec<&Book>> {
     let mut names: BTreeMap<&str, Vec<&Book>> = BTreeMap::new();
@@ -910,6 +917,14 @@ mod tests {
         assert_eq!(cards, [(ReviewKind::SeriesFound, vec![2]), (ReviewKind::SeriesFound, vec![4])]);
         assert_eq!(found[0].items[0].current, "Rivers of London");
         assert_eq!(found[1].items[0].current, "");
+    }
+
+    #[test]
+    fn matches_authors_across_spellings() {
+        assert!(same_person("Iain M. Banks".into(), "Iain Banks".into()));
+        assert!(same_person("Ben Aaronovitch".into(), "Ben Aaronovich".into()));
+        assert!(!same_person("Terry Pratchett".into(), "Isaac Asimov".into()));
+        assert!(!same_person("".into(), "".into()));
     }
 
     #[test]
