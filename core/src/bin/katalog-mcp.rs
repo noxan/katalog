@@ -158,7 +158,7 @@ fn tool_list() -> Value {
     json!([
         {
             "name": "search_books",
-            "description": "Search the Katalog ebook library. Every word of the query must match the title, an author, the series or the ISBN (case, accents and punctuation ignored). An empty query lists all books, newest first.",
+            "description": "Search the Katalog ebook library. Every word of the query must match the title, an author, the series or the ISBN (case and punctuation ignored). An empty query lists all books, newest first.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -317,6 +317,9 @@ fn update_book(args: &Map<String, Value>) -> Result<Value, String> {
         &["id", "title", "authors", "series", "series_index", "publisher", "isbn", "language", "description"],
     )?;
     let id = id_arg(args)?;
+    if args.len() == 1 {
+        return Err("Nothing to change: pass at least one field.".into()); // would rewrite the EPUB for nothing
+    }
     let mut patch = BookPatch::default();
     if let Some(v) = args.get("title") {
         patch.title = Some(text(v, "title")?);
