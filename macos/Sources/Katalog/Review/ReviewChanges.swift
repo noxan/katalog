@@ -23,7 +23,8 @@ extension ReviewSuggestion {
     /// card. `nil` when the book already matches or the kind has nothing to write.
     func edit(for item: ReviewItem, book: Book, keep: String) -> BookEdit? {
         let keep = keep.trimmingCharacters(in: .whitespaces)
-        guard !keep.isEmpty else { return nil }
+        // Clearing needs no name.
+        guard !keep.isEmpty || kind == .seriesJunk else { return nil }
         var title = book.title, authors = book.authors
         var series = book.series, index = book.seriesIndex
         switch kind {
@@ -43,6 +44,9 @@ extension ReviewSuggestion {
             title = item.newTitle ?? title
             series = keep
             index = index ?? item.newIndex
+        case .seriesJunk:
+            series = nil
+            index = nil
         case .missingIdentity, .missingCover:
             return nil
         }

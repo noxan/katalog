@@ -124,7 +124,7 @@ struct ReviewCard: View {
     private var field: String? {
         switch suggestion.kind {
         case .authorSpelling, .authorSplit: return "Author"
-        case .seriesName, .seriesInTitle: return "Series"
+        case .seriesName, .seriesInTitle, .seriesJunk: return "Series"
         case .missingIdentity, .missingCover: return nil
         }
     }
@@ -135,8 +135,8 @@ struct ReviewCard: View {
         switch suggestion.kind {
         case .missingIdentity, .missingCover:
             Text("No title or author").font(font)
-        case .authorSplit:
-            Text(keep).font(font)  // the new list is fixed
+        case .authorSplit, .seriesJunk:
+            Text(keep).font(font)  // nothing to choose
         case .authorSpelling, .seriesName, .seriesInTitle:
             if custom {
                 TextField("Name", text: $keep)
@@ -174,6 +174,8 @@ struct ReviewCard: View {
             return setsSeries
                 ? "Series name in the title · sets the series and shortens the title of \(books(changed))"
                 : "Series name in the title · shortens the title of \(books(changed)); the series is already set"
+        case .seriesJunk:
+            return "Not a series · clears it from \(books(changed))"
         case .missingIdentity, .missingCover:
             if changed == 0 { return "Find a title or author on Open Library." }
             return "Found on Open Library · sets title and author of \(changed) of \(books(total)) and fills empty fields"
@@ -191,7 +193,7 @@ struct ReviewCard: View {
             Button("Skip") { withAnimation { model.skip(suggestion) } }
                 .help("Don't suggest this again")
             let merges = suggestion.kind == .authorSpelling || suggestion.kind == .seriesName
-            Button(merges ? "Merge" : "Apply") { apply(rows) }
+            Button(merges ? "Merge" : suggestion.kind == .seriesJunk ? "Clear" : "Apply") { apply(rows) }
             .buttonStyle(.borderedProminent)
             .disabled(changed == 0)
         }
@@ -213,7 +215,7 @@ struct ReviewCard: View {
             Button("Show All \(changed.count) Books") { withAnimation { expanded = true } }
                 .buttonStyle(.link).font(.system(size: 12))
         }
-        if total > changed.count && suggestion.kind != .seriesInTitle {
+        if total > changed.count && suggestion.kind != .seriesInTitle && suggestion.kind != .seriesJunk {
             let rest = total - changed.count
             let waiting = all.filter { model.lookups[$0.id] == nil }.count
             Text(suggestion.kind != .missingIdentity

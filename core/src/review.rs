@@ -20,6 +20,9 @@ pub enum ReviewKind {
     SeriesName,
     /// Series and number stuck in the title ("Hyperion 01 - Hyperion").
     SeriesInTitle,
+    /// A series value that is not a series ("Novel", "SF Masterworks", the
+    /// publisher). Applying clears series and number.
+    SeriesJunk,
     /// Books with no usable title or author, as one group.
     MissingIdentity,
     /// One book without a cover.
@@ -55,6 +58,7 @@ pub fn suggest(books: &[Book]) -> Vec<ReviewSuggestion> {
     out.extend(author_splits(books));
     out.extend(series_names(books));
     out.extend(series_in_titles(books));
+    out.extend(series_junk(books));
     out.extend(missing(books));
     out
 }
@@ -327,6 +331,58 @@ fn series_in_titles(books: &[Book]) -> Vec<ReviewSuggestion> {
         .collect()
 }
 
+/// Whole values that name a kind of book, not a series.
+const JUNK_SERIES: [&str; 21] = [
+    "novel", "novels", "a novel", "fiction", "book", "books", "ebook", "roman", "romane",
+    "roman policier", "novela", "stories", "short stories", "collection", "series",
+    "standalone", "stand alone", "unknown", "none", "na", "untitled",
+];
+
+/// Words that name an imprint's line, not a story ("SF Masterworks", "Penguin Classics").
+const IMPRINT_WORDS: [&str; 7] =
+    ["masterworks", "classics", "press", "publishing", "verlag", "editions", "imprint"];
+
+fn words(text: &str) -> Vec<String> {
+    text.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// A series value that describes the book, the imprint or the publisher.
+/// `publishers` are the publishers of the books carrying it.
+fn is_junk_series(name: &str, publishers: &[&str]) -> bool {
+    let words = words(name);
+    JUNK_SERIES.contains(&words.join(" ").as_str())
+        || words.iter().any(|w| IMPRINT_WORDS.contains(&w.as_str()))
+        || publishers.iter().any(|p| series_key(p) == series_key(name))
+}
+
+fn series_junk(books: &[Book]) -> Vec<ReviewSuggestion> {
+    series_by_key(books)
+        .into_iter()
+        .filter_map(|(key, names)| {
+            let publishers: Vec<&str> = names
+                .values()
+                .flatten()
+                .filter_map(|b| b.publisher.as_deref())
+                .filter(|p| !series_key(p).is_empty())
+                .collect();
+            let junk = names.keys().any(|name| is_junk_series(name, &publishers));
+            junk.then(|| ReviewSuggestion {
+                key: format!("junk:{key}"),
+                kind: ReviewKind::SeriesJunk,
+                options: rank(names.iter().map(|(name, books)| (*name, books.len()))).into_iter().take(1).collect(),
+                items: names
+                    .iter()
+                    .flat_map(|(name, books)| books.iter().map(move |book| item(book, name)))
+                    .collect(),
+            })
+        })
+        .collect()
+}
+
 fn missing(books: &[Book]) -> Vec<ReviewSuggestion> {
     let no_identity = |book: &&Book| {
         let digits = book.title.chars().filter(|c| *c != '-').all(|c| c.is_ascii_digit());
@@ -471,6 +527,29 @@ mod tests {
         assert_eq!(found[0].options, ["Hyperion Cantos", "Hyperion"]);
         let titles: Vec<_> = found[0].items.iter().map(|i| i.new_title.clone().unwrap()).collect();
         assert_eq!(titles, ["Hyperion", "The Fall of Hyperion"]);
+    }
+
+    #[test]
+    fn flags_series_that_are_not_series() {
+        let mut penguin = book(7, "Emma", &["Jane Austen"], Some("Penguin"));
+        penguin.publisher = Some("Penguin".into());
+        let books = [
+            book(1, "Dune", &["Frank Herbert"], Some("NOVEL")),
+            book(2, "Emma", &["Jane Austen"], Some("Novels")),
+            book(3, "Hyperion", &["Dan Simmons"], Some("SF-Masterworks")),
+            book(4, "Walden", &["Henry Thoreau"], Some("Penguin Classics")),
+            penguin,
+            book(8, "Rivers of London", &["Ben Aaronovitch"], Some("Rivers of London")),
+            book(9, "Foundation", &["Isaac Asimov"], Some("Foundation")),
+            book(10, "Star Wars", &["A"], Some("Star Wars")),
+            book(11, "Star Wars 2", &["B"], Some("Star Wars")),
+            book(12, "Dune 2", &["Frank Herbert"], Some("The Novel Experiment")),
+        ];
+        let found = of(ReviewKind::SeriesJunk, &books);
+        let keys: Vec<_> = found.iter().map(|s| s.key.as_str()).collect();
+        assert_eq!(keys, ["junk:novel", "junk:novels", "junk:penguin", "junk:penguinclassics", "junk:sfmasterworks"]);
+        assert_eq!(found[0].items.len(), 1);
+        assert_eq!(found[0].options, ["NOVEL"]);
     }
 
     #[test]
