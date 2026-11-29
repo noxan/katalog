@@ -176,7 +176,7 @@ struct DetailView: View {
             .strokeBorder(.white.opacity(0.12), lineWidth: 1))
         .shadow(color: .black.opacity(0.6), radius: 40, y: 24)
         // ponytail: chrome floats over the card (fixed while scrolling).
-        .overlay(alignment: .topLeading) { if draft == nil { closeButton } }
+        .overlay(alignment: .topLeading) { if let d = draft { cancelButton(d) } else { closeButton } }
         .overlay(alignment: .topTrailing) { chrome }
         .animation(reduceMotion ? nil : .smooth(duration: 0.2), value: draft == nil)
     }
@@ -736,26 +736,26 @@ struct DetailView: View {
         .environment(\.colorScheme, .dark)
     }
 
-    /// Edit-mode chrome in the read chrome's language: one glass capsule of icons (search, cancel)
-    /// plus an accent-tinted glass circle for Done.
+    /// Edit-mode chrome, right side: a labeled glass capsule for the online lookup plus an
+    /// accent-tinted Done circle. Cancel sits top-left where Close is in read mode.
     private func editChrome(_ d: BookDraft) -> some View {
         GlassEffectContainer(spacing: 8) {
             HStack(spacing: 8) {
-                HStack(spacing: 0) {
-                    Button { showingSearch = true } label: {
-                        if d.fetching { ProgressView().controlSize(.small).frame(width: 42, height: 36) }
-                        else { chromeIcon("magnifyingglass") }
+                Button { showingSearch = true } label: {
+                    HStack(spacing: 6) {
+                        if d.fetching { ProgressView().controlSize(.small) }
+                        else { Image(systemName: "magnifyingglass") }
+                        Text("Find Metadata Online")
                     }
-                    .buttonStyle(.plain)
-                    .disabled(d.fetching)
-                    .help("Search Open Library and pick the right match")
-                    Button { cancel() } label: { chromeIcon("xmark") }
-                        .buttonStyle(.plain)
-                        .keyboardShortcut(.cancelAction)
-                        .disabled(d.saving)   // the rewrite can't be aborted midway
-                        .help("Cancel")
+                    .font(.system(size: 13, weight: .semibold))
+                    .padding(.horizontal, 14)
+                    .frame(height: 36)
+                    .contentShape(Capsule())
                 }
+                .buttonStyle(.plain)
                 .glassEffect(.regular.interactive(), in: .capsule)
+                .disabled(d.fetching)
+                .help("Search Open Library and pick the right match to fill in title, authors, cover and more")
                 Button { done() } label: {
                     Group {
                         if d.saving { ProgressView().controlSize(.small) }
@@ -771,6 +771,21 @@ struct DetailView: View {
                 .help("Done (⌘S)")
             }
         }
+        .padding(16)
+        .environment(\.colorScheme, .dark)
+    }
+
+    /// Edit mode's Cancel, in the same glass circle and spot as Close.
+    private func cancelButton(_ d: BookDraft) -> some View {
+        Button { cancel() } label: {
+            Image(systemName: "xmark").font(.system(size: 14, weight: .semibold))
+                .frame(width: 36, height: 36).contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .glassEffect(.regular.interactive(), in: .circle)
+        .keyboardShortcut(.cancelAction)
+        .disabled(d.saving)   // the rewrite can't be aborted midway
+        .help("Cancel editing")
         .padding(16)
         .environment(\.colorScheme, .dark)
     }
