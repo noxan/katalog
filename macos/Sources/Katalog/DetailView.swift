@@ -599,6 +599,9 @@ struct DetailView: View {
             var swap = Transaction(); swap.disablesAnimations = true
             withTransaction(swap) {
                 book = next
+                expanded = false
+                // Prefetched, so the new page arrives in its own color instead of crossfading in.
+                if let tint = neighborTints[next.id] { heroTint = tint }
                 if draft != nil { draft = BookDraft(book: next, library: store.books) }
                 slideX = -distance
             }
