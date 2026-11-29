@@ -160,6 +160,18 @@ impl Library {
         // ponytail: migrate pre-existing DBs; the ADD fails once the column exists, ignore it.
         let _ = conn.execute("ALTER TABLE books ADD COLUMN page_count INTEGER", []);
         normalize_stored_authors(&conn)?;
+        // Lets other processes (the MCP server) find the books folder without the app.
+        conn.execute_batch("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")?;
+        let stored: Option<String> = conn
+            .query_row("SELECT value FROM meta WHERE key = 'books_dir'", [], |r| r.get(0))
+            .ok();
+        let current = books_dir.to_string_lossy();
+        if stored.as_deref() != Some(&*current) {
+            conn.execute(
+                "INSERT OR REPLACE INTO meta (key, value) VALUES ('books_dir', ?1)",
+                [&*current],
+            )?;
+        }
         Ok(Arc::new(Library {
             conn: Mutex::new(conn),
             write: Mutex::new(()),
