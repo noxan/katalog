@@ -211,8 +211,9 @@ fn doc_offset(
     doc_start: &HashMap<String, usize>,
     id_at: &HashMap<(String, String), usize>,
 ) -> Option<usize> {
-    frag.and_then(|f| id_at.get(&(target.to_string(), f.to_string())).copied())
-        .or_else(|| doc_start.get(target).copied())
+    let doc = find_key(doc_start, target)?;
+    frag.and_then(|f| id_at.get(&(doc.clone(), f.to_string())).copied())
+        .or_else(|| doc_start.get(doc).copied())
 }
 
 /// A rewritten internal link awaiting its resolved filepos.
@@ -455,6 +456,21 @@ fn key_path(key: &str) -> String {
     normalize_path(&percent_decode_str(key).decode_utf8_lossy())
 }
 
+/// Key in `map` for a resolved `target`: exact match, else the one key sharing
+/// its basename (covers case-mismatched folders and a missing `../`). Same-named
+/// files in different folders are ambiguous, so they never fall back.
+fn find_key<'a, V>(map: &'a HashMap<String, V>, target: &str) -> Option<&'a String> {
+    if let Some((k, _)) = map.get_key_value(target) {
+        return Some(k);
+    }
+    let name = target.rsplit('/').next()?;
+    let mut hits = map.keys().filter(|k| k.rsplit('/').next() == Some(name));
+    match (hits.next(), hits.next()) {
+        (Some(k), None) => Some(k),
+        _ => None,
+    }
+}
+
 /// Rewrite each `<img src="…">` to `<img recindex="000NN">`, resolving the src
 /// against the document at `base`. Unmatched images keep their src (harmless — MOBI ignores it).
 fn rewrite_images(html: &str, recindex: &HashMap<String, usize>, base: &str) -> String {
@@ -468,7 +484,7 @@ fn rewrite_images(html: &str, recindex: &HashMap<String, usize>, base: &str) -> 
             let q = quote.unwrap() as char;
             if let Some(end) = after[1..].find(q) {
                 let value = &after[1..1 + end];
-                if let Some(&rec) = recindex.get(&resolve_path(base, value)) {
+                if let Some(&rec) = find_key(recindex, &resolve_path(base, value)).and_then(|k| recindex.get(k)) {
                     out.push_str(&format!("recindex=\"{rec:05}\""));
                 } else {
                     out.push_str(&rest[pos..pos + 4 + 2 + end]); // keep src="value"
