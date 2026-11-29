@@ -170,6 +170,10 @@ fn word_count(html: &[u8]) -> usize {
 /// that fill most epub `dc:identifier`s. Add a checksum if false matches show up.
 fn looks_like_isbn(s: &str) -> bool {
     let d: String = s.chars().filter(|c| !c.is_whitespace() && *c != '-').collect();
+    // Byte slicing below panics on a multibyte char; real ISBNs are ASCII.
+    if !d.is_ascii() {
+        return false;
+    }
     match d.len() {
         13 => d.bytes().all(|b| b.is_ascii_digit()),
         10 => {
@@ -399,5 +403,6 @@ mod tests {
         assert!(!looks_like_isbn("urn:uuid:735093b7-c3c4-4d73-8a0f-96f1750d1140"));
         assert!(!looks_like_isbn(""));
         assert!(!looks_like_isbn("12345"));
+        assert!(!looks_like_isbn("12345678é"));
     }
 }
