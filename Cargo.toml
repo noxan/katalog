@@ -6,3 +6,5 @@ members = ["core"]
 [profile.release]
 lto = "thin"
 codegen-units = 1
+# Older rustc versions can misalign Mach-O libraries when stripping them on macOS 27.
+strip = "none"
