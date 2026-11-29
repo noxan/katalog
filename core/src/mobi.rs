@@ -59,10 +59,8 @@ fn read_epub(path: &Path) -> Result<Source, String> {
     let meta = crate::epub::parse_metadata(path)?;
     let epub = rbook::Epub::open(path).map_err(|e| format!("open epub: {e}"))?;
 
-    // Collect every image once, keyed by filename → 1-based recindex, so the
-    // MOBI's `<img recindex>` can point at the right record.
-    // ponytail: match by basename; epubs with same-named images in different
-    // folders would collide (rare) — resolve full relative paths if it bites.
+    // Collect every image once, keyed by normalized container path → 1-based
+    // recindex, so the MOBI's `<img recindex>` can point at the right record.
     let mut images: Vec<Vec<u8>> = Vec::new();
     let mut recindex: HashMap<String, usize> = HashMap::new();
     for entry in epub.manifest().images() {
@@ -76,7 +74,7 @@ fn read_epub(path: &Path) -> Result<Source, String> {
             continue;
         };
         recindex
-            .entry(basename(&href).to_string())
+            .entry(normalize_path(&href))
             .or_insert(images.len() + 1);
         images.push(optimize_image(bytes));
     }
@@ -85,7 +83,7 @@ fn read_epub(path: &Path) -> Result<Source, String> {
     let cover_recindex = epub
         .manifest()
         .cover_image()
-        .and_then(|c| c.resource().key().value().map(basename).map(str::to_string))
+        .and_then(|c| c.resource().key().value().map(normalize_path))
         .and_then(|b| recindex.get(&b).copied())
         .map(|rec| rec - 1);
 
@@ -105,15 +103,14 @@ fn read_epub(path: &Path) -> Result<Source, String> {
     let mut reader = epub.reader();
     while let Some(next) = reader.read_next() {
         let data = next.map_err(|e| format!("read spine: {e}"))?;
-        let href = basename(
+        let href = normalize_path(
             data.manifest_entry()
                 .resource()
                 .key()
                 .value()
                 .unwrap_or_default(),
-        )
-        .to_string();
-        let inner = rewrite_images(body_inner(data.content()), &recindex);
+        );
+        let inner = rewrite_images(body_inner(data.content()), &recindex, &href);
 
         if !first {
             body.push_str(PAGEBREAK);
@@ -216,7 +213,7 @@ fn resolve_offset(
 struct Link {
     /// Byte offset in the final html where the filepos digits go.
     digit_pos: usize,
-    /// Basename of the target document.
+    /// Normalized container path of the target document.
     target: String,
     /// Fragment id, if the link had one.
     frag: Option<String>,
@@ -298,7 +295,8 @@ fn rewrite_links(inner: &str, base: &str) -> (String, Vec<Link>, Vec<(String, us
     (out, links, ids)
 }
 
-/// Resolve an href to (target basename, fragment). Returns None for external
+/// Resolve an href against the document at `base` to (normalized target path,
+/// fragment). Returns None for external
 /// links (http/mailto/etc.), which are left untouched.
 fn internal_target(href: &str, base: &str) -> Option<(String, Option<String>)> {
     let href = href.trim();
@@ -317,7 +315,7 @@ fn internal_target(href: &str, base: &str) -> Option<(String, Option<String>)> {
     let target = if path.is_empty() {
         base.to_string()
     } else {
-        basename(path).to_string()
+        resolve_path(base, path)
     };
     Some((target, frag))
 }
@@ -418,14 +416,35 @@ fn optimize_image(bytes: Vec<u8>) -> Vec<u8> {
     best
 }
 
-/// Last path component of a resource href.
-fn basename(href: &str) -> &str {
-    href.rsplit(['/', '\\']).next().unwrap_or(href)
+/// Container path without leading slash, with `.`/`..` segments collapsed.
+fn normalize_path(path: &str) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    for seg in path.split(['/', '\\']) {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            s => parts.push(s),
+        }
+    }
+    parts.join("/")
 }
 
-/// Rewrite each `<img src="…">` to `<img recindex="000NN">` using the image's
-/// filename. Unmatched images keep their src (harmless — MOBI ignores it).
-fn rewrite_images(html: &str, recindex: &HashMap<String, usize>) -> String {
+/// Resolve `href` (a path, no fragment) relative to the directory of the
+/// document at `base`; a leading `/` is container-absolute.
+/// ponytail: no percent-decoding (`%20` stays literal); add if an epub needs it.
+fn resolve_path(base: &str, href: &str) -> String {
+    if href.starts_with('/') {
+        return normalize_path(href);
+    }
+    let dir = base.rsplit_once('/').map_or("", |(d, _)| d);
+    normalize_path(&format!("{dir}/{href}"))
+}
+
+/// Rewrite each `<img src="…">` to `<img recindex="000NN">`, resolving the src
+/// against the document at `base`. Unmatched images keep their src (harmless — MOBI ignores it).
+fn rewrite_images(html: &str, recindex: &HashMap<String, usize>, base: &str) -> String {
     let mut out = String::with_capacity(html.len());
     let mut rest = html;
     while let Some(pos) = rest.find("src=") {
@@ -436,7 +455,7 @@ fn rewrite_images(html: &str, recindex: &HashMap<String, usize>) -> String {
             let q = quote.unwrap() as char;
             if let Some(end) = after[1..].find(q) {
                 let value = &after[1..1 + end];
-                if let Some(&rec) = recindex.get(basename(value)) {
+                if let Some(&rec) = recindex.get(&resolve_path(base, value)) {
                     out.push_str(&format!("recindex=\"{rec:05}\""));
                 } else {
                     out.push_str(&rest[pos..pos + 4 + 2 + end]); // keep src="value"

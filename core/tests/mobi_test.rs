@@ -76,3 +76,43 @@ fn internal_links_become_correct_filepos() {
     // No internal href left behind for the rewritten links.
     assert!(!text.contains("href=\"ch2.xhtml"), "internal href replaced");
 }
+
+#[test]
+fn same_named_chapters_in_different_folders_link_correctly() {
+    use std::io::Write;
+    let tmp = tempfile::tempdir().unwrap();
+    let epub = tmp.path().join("dup.epub");
+    let mut z = zip::ZipWriter::new(std::fs::File::create(&epub).unwrap());
+    let stored = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Stored);
+    let xhtml = |body: &str| format!("<html><body>{body}</body></html>");
+    let files: Vec<(&str, String)> = vec![
+        ("mimetype", "application/epub+zip".into()),
+        ("META-INF/container.xml", r#"<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#.into()),
+        ("OEBPS/content.opf", r#"<?xml version="1.0" encoding="utf-8"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="id">dup</dc:identifier><dc:title>Dup</dc:title><dc:creator>T</dc:creator><dc:language>en</dc:language></metadata><manifest><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/><item id="i" href="intro.xhtml" media-type="application/xhtml+xml"/><item id="a" href="part-one/chapter.xhtml" media-type="application/xhtml+xml"/><item id="b" href="part-two/chapter.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="i"/><itemref idref="a"/><itemref idref="b"/></spine></package>"#.into()),
+        ("OEBPS/nav.xhtml", r#"<html xmlns:epub="http://www.idpf.org/2007/ops"><body><nav epub:type="toc"><ol><li><a href="part-one/chapter.xhtml">One</a></li><li><a href="part-two/chapter.xhtml">Two</a></li></ol></nav></body></html>"#.into()),
+        ("OEBPS/intro.xhtml", xhtml(r#"<p><a href="part-one/chapter.xhtml">go1</a> <a href="./part-two/chapter.xhtml">go2</a></p>"#)),
+        ("OEBPS/part-one/chapter.xhtml", xhtml("<h1>ALPHA</h1>")),
+        ("OEBPS/part-two/chapter.xhtml", xhtml("<h1>BETA</h1>")),
+    ];
+    for (name, content) in &files {
+        z.start_file(*name, stored).unwrap();
+        z.write_all(content.as_bytes()).unwrap();
+    }
+    z.finish().unwrap();
+
+    let out = tmp.path().join("dup.mobi");
+    katalog::mobi::epub_to_mobi(&epub.to_string_lossy(), &out.to_string_lossy()).unwrap();
+    let m = mobi::Mobi::from_path(&out).unwrap();
+    let recs = m.raw_records();
+    let text = String::from_utf8_lossy(recs.records()[1].content);
+
+    let filepos: Vec<usize> = text
+        .match_indices("filepos=\"")
+        .map(|(i, _)| text[i + 9..i + 19].parse().unwrap())
+        .collect();
+    assert_eq!(filepos.len(), 2, "two links: {filepos:?}");
+    assert_ne!(filepos[0], filepos[1], "links must not collide");
+    assert!(text[filepos[0]..].starts_with("<h1>ALPHA"), "first link -> part-one");
+    assert!(text[filepos[1]..].starts_with("<h1>BETA"), "second link -> part-two");
+}
