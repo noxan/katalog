@@ -230,7 +230,12 @@ final class KindleWatcher: NSObject, ObservableObject {
             // files this scan never listed (still present on disk), else the
             // rewrite from `fresh` would drop them.
             indexLock.lock(); defer { indexLock.unlock() }
+            // Scanned files not yet processed keep their old entry, so an
+            // interrupted scan doesn't discard the cache for the rest.
             var merged = fresh
+            for (key, entry) in old where merged[key] == nil && scanned.contains(key) {
+                merged[key] = entry
+            }
             for (key, entry) in loadIndex(dev)
             where merged[key] == nil && !scanned.contains(key)
                 && FileManager.default.fileExists(
@@ -269,7 +274,8 @@ final class KindleWatcher: NSObject, ObservableObject {
 
             // Preserve useful work during a first scan, but each save rewrites
             // the whole index over USB, so checkpoint sparingly.
-            if changesSinceSave >= 200 || Date().timeIntervalSince(lastSave) >= 10 {
+            if changesSinceSave >= 200
+                || (changesSinceSave > 0 && Date().timeIntervalSince(lastSave) >= 10) {
                 save()
                 changesSinceSave = 0
                 lastSave = Date()
