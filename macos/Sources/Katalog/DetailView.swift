@@ -176,7 +176,7 @@ struct DetailView: View {
             .strokeBorder(.white.opacity(0.12), lineWidth: 1))
         .shadow(color: .black.opacity(0.6), radius: 40, y: 24)
         // ponytail: chrome floats over the card (fixed while scrolling).
-        .overlay(alignment: .topLeading) { if let d = draft { cancelButton(d) } else { closeButton } }
+        .overlay(alignment: .topLeading) { if draft == nil { closeButton } }
         .overlay(alignment: .topTrailing) { chrome }
         .animation(reduceMotion ? nil : .smooth(duration: 0.2), value: draft == nil)
     }
@@ -736,8 +736,8 @@ struct DetailView: View {
         .environment(\.colorScheme, .dark)
     }
 
-    /// Edit-mode chrome, right side: a labeled glass capsule for the online lookup plus an
-    /// accent-tinted Done circle. Cancel sits top-left where Close is in read mode.
+    /// Edit-mode chrome, top right: a labeled glass capsule for the online lookup, then Cancel
+    /// and an accent-tinted Done side by side. Close is hidden while editing.
     private func editChrome(_ d: BookDraft) -> some View {
         GlassEffectContainer(spacing: 8) {
             HStack(spacing: 8) {
@@ -756,6 +756,8 @@ struct DetailView: View {
                 .glassEffect(.regular.interactive(), in: .capsule)
                 .disabled(d.fetching)
                 .help("Search Open Library and pick the right match to fill in title, authors, cover and more")
+                    .padding(.trailing, 8)   // set apart from the Cancel/Done pair
+                cancelButton(d)
                 Button { done() } label: {
                     Group {
                         if d.saving { ProgressView().controlSize(.small) }
@@ -775,7 +777,7 @@ struct DetailView: View {
         .environment(\.colorScheme, .dark)
     }
 
-    /// Edit mode's Cancel, in the same glass circle and spot as Close.
+    /// Edit mode's Cancel: a glass circle beside Done.
     private func cancelButton(_ d: BookDraft) -> some View {
         Button { cancel() } label: {
             Image(systemName: "xmark").font(.system(size: 14, weight: .semibold))
@@ -786,8 +788,6 @@ struct DetailView: View {
         .keyboardShortcut(.cancelAction)
         .disabled(d.saving)   // the rewrite can't be aborted midway
         .help("Cancel editing")
-        .padding(16)
-        .environment(\.colorScheme, .dark)
     }
 
     private func chromeIcon(_ name: String) -> some View {
