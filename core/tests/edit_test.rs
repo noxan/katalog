@@ -486,6 +486,8 @@ fn update_failure_rolls_back_reorganized_file() {
     let row = lib.get(book.id).unwrap().unwrap();
     assert_eq!(row.file_path, book.file_path);
     assert!(Path::new(&row.file_path).exists(), "file back at the row's path");
+    let on_disk = katalog::epub::parse(Path::new(&row.file_path)).unwrap();
+    assert_eq!(on_disk.title, book.title, "epub metadata untouched");
     assert_eq!(row.cover_path, book.cover_path, "cover untouched");
     let covers = std::fs::read_dir(tmp.path().join("Covers")).unwrap().count();
     assert_eq!(covers, usize::from(book.cover_path.is_some()), "no stray cover file");
