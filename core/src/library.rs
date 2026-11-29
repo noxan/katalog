@@ -92,7 +92,7 @@ pub struct DuplicateHit {
 /// What happened to one file of an [`Library::import_batch`] call.
 #[derive(Debug, Clone, uniffi::Enum)]
 pub enum ImportOutcome {
-    Imported,
+    Imported { id: i64 },
     /// Matched an existing book; left alone for the caller to resolve.
     Duplicate { hit: DuplicateHit },
     /// Unreadable, or it could not be copied or indexed.
@@ -331,8 +331,8 @@ impl Library {
                 // inside a single batch still flag as duplicates.
                 None => match self.index_parsed(meta, &src, copy, organize) {
                     Ok(book) => {
+                        out.push(ImportOutcome::Imported { id: book.id });
                         known.push((incoming, book));
-                        out.push(ImportOutcome::Imported);
                     }
                     Err(e) => out.push(ImportOutcome::Failed { reason: e.to_string() }),
                 },

@@ -92,7 +92,8 @@ fn import_batch_imports_once_and_flags_duplicates_within_the_batch() {
 
     assert_eq!(out.len(), 3);
     use katalog::ImportOutcome::{Duplicate, Failed, Imported};
-    assert!(matches!(out[0], Imported), "first copy imported");
+    let Imported { id } = out[0] else { panic!("first copy should be imported") };
+    assert_eq!(id, lib.list().unwrap()[0].id);
     // The duplicate is caught against the book imported earlier in this same
     // batch, not just against what was already in the library.
     let Duplicate { hit } = &out[1] else { panic!("second copy flagged as duplicate") };
