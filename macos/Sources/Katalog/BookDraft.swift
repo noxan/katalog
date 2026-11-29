@@ -193,21 +193,26 @@ final class BookDraft {
 
     /// Write the draft to the library; returns the saved book. Sets `error` on failure.
     func save(in store: LibraryStore) async -> Book? {
-        let edit = BookEdit(
-            title: title.trimmingCharacters(in: .whitespaces),
-            authors: parsedAuthors,
-            series: Self.emptyToNil(series),
-            seriesIndex: Double(seriesIndex.trimmingCharacters(in: .whitespaces)).flatMap { (0...100_000).contains($0) ? $0 : nil },
-            publisher: Self.emptyToNil(publisher),
-            isbn: Self.emptyToNil(isbn),
-            language: Self.emptyToNil(language),
-            description: Self.emptyToNil(descriptionText),
-            cover: coverData,
-            removeCover: removeCover
-        )
         saving = true
         defer { saving = false }
         do {
+            // Another process may have edited the book since this draft opened:
+            // keep its values for every field the user left alone.
+            let fresh = try store.book(id: book.id)
+            let index = seriesIndex.trimmingCharacters(in: .whitespaces)
+            let edit = BookEdit(
+                title: title != book.title ? title.trimmingCharacters(in: .whitespaces) : fresh.title,
+                authors: parsedAuthors != book.authors ? parsedAuthors : fresh.authors,
+                series: Self.emptyToNil(series) != Self.emptyToNil(book.series ?? "") ? Self.emptyToNil(series) : fresh.series,
+                seriesIndex: index != (book.seriesIndex.map(Self.formatIndex) ?? "")
+                    ? Double(index).flatMap { (0...100_000).contains($0) ? $0 : nil } : fresh.seriesIndex,
+                publisher: Self.emptyToNil(publisher) != Self.emptyToNil(book.publisher ?? "") ? Self.emptyToNil(publisher) : fresh.publisher,
+                isbn: Self.emptyToNil(isbn) != Self.emptyToNil(book.isbn ?? "") ? Self.emptyToNil(isbn) : fresh.isbn,
+                language: Self.emptyToNil(language) != Self.emptyToNil(book.language ?? "") ? Self.emptyToNil(language) : fresh.language,
+                description: Self.emptyToNil(descriptionText) != Self.emptyToNil(book.description ?? "") ? Self.emptyToNil(descriptionText) : fresh.description,
+                cover: coverData,
+                removeCover: removeCover
+            )
             return try await store.update(book, edit)
         } catch {
             NSLog("Katalog: save failed for \(book.filePath): \(error)")
