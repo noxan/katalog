@@ -18,6 +18,7 @@ struct DetailView: View {
     @State private var status: String?
     @State private var hoverSide = 0   // -1 left, 1 right, 0 none
     @State private var editing = false
+    @State private var editFocus: EditView.Field?
     @State private var confirmingRemoval = false
 
     var body: some View {
@@ -46,7 +47,7 @@ struct DetailView: View {
             if let updated = try? await store.cachePageCount(book), book.id == id { book = updated }
         }
         .sheet(isPresented: $editing) {
-            EditView(book: book) { book = $0 }
+            EditView(book: book, focus: editFocus) { book = $0 }
         }
         .confirmationDialog("Remove \(book.title)?", isPresented: $confirmingRemoval) {
             Button("Remove", role: .destructive) {
@@ -77,6 +78,9 @@ struct DetailView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .frame(maxHeight: 160)
+            } else {
+                placeholder("Add description…", .description)
+                    .font(.callout)
             }
 
             if let status {
@@ -110,10 +114,14 @@ struct DetailView: View {
                 .font(.body).foregroundStyle(Theme.subtle)
 
             Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 16, verticalSpacing: 10) {
-                ForEach(metadataRows, id: \.0) { label, value in
+                ForEach(metadataRows, id: \.0) { label, value, field in
                     GridRow {
                         Text(label).foregroundStyle(Theme.subtle)
-                        Text(value).foregroundStyle(Theme.text).textSelection(.enabled)
+                        if value.isEmpty, let field {
+                            placeholder("Add \(label.lowercased())…", field)
+                        } else {
+                            Text(value).foregroundStyle(Theme.text).textSelection(.enabled)
+                        }
                     }
                 }
             }
@@ -127,22 +135,32 @@ struct DetailView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    /// Present metadata fields, skipping any that are absent — nil-filtering lives here only.
-    private var metadataRows: [(String, String)] {
-        var rows: [(String, String)] = []
-        if let s = book.series, !s.isEmpty {
-            let pos = book.seriesIndex.map { " #\(EditView.formatIndex($0))" } ?? ""
-            rows.append(("Series", s + pos))
-        }
-        if let p = book.publisher, !p.isEmpty { rows.append(("Publisher", p)) }
-        rows.append(("Format", book.format.uppercased()))
-        if let l = book.language, !l.isEmpty { rows.append(("Language", l)) }
-        if let i = book.isbn, !i.isEmpty { rows.append(("ISBN", i)) }
+    /// Metadata rows; an empty editable value (with its field) renders as an "Add…" placeholder.
+    private var metadataRows: [(String, String, EditView.Field?)] {
+        let pos = book.seriesIndex.map { " #\(EditView.formatIndex($0))" } ?? ""
+        let series = book.series.flatMap { $0.isEmpty ? nil : $0 + pos } ?? ""
         let pageValue = book.pageCount > 0 ? "\(book.pageCount)" :
                         book.pageCount < 0 ? "~\(-book.pageCount)" : ""
-        rows.append(("Pages", pageValue))
-        rows.append(("Added", formattedAdded))
-        return rows
+        return [
+            ("Series", series, .series),
+            ("Publisher", book.publisher ?? "", .publisher),
+            ("Format", book.format.uppercased(), nil),
+            ("Language", book.language ?? "", .language),
+            ("ISBN", book.isbn ?? "", .isbn),
+            ("Pages", pageValue, nil),
+            ("Added", formattedAdded, nil),
+        ]
+    }
+
+    private func placeholder(_ text: String, _ field: EditView.Field) -> some View {
+        Button(text) { edit(field) }
+            .buttonStyle(.plain)
+            .foregroundStyle(Theme.subtle.opacity(0.6))
+    }
+
+    private func edit(_ field: EditView.Field? = nil) {
+        editFocus = field
+        editing = true
     }
 
     private static let isoParser = ISO8601DateFormatter()
@@ -214,7 +232,7 @@ struct DetailView: View {
     }
 
     @ViewBuilder private var menuItems: some View {
-        Button { editing = true } label: {
+        Button { edit() } label: {
             Label("Edit Metadata…", systemImage: "pencil")
         }
         .keyboardShortcut("e", modifiers: .command)

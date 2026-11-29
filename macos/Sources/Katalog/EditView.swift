@@ -30,9 +30,14 @@ struct EditView: View {
     @State private var saving = false       // save in flight (epub rewrite), blocks resubmit
     @State private var fetching = false     // applying a picked result (cover download)
     @State private var showingSearch = false
+    @FocusState private var focus: Field?
 
-    init(book: Book, onSaved: @escaping (Book) -> Void) {
+    enum Field: Hashable { case title, series, publisher, isbn, language, description }
+    private let initialFocus: Field?
+
+    init(book: Book, focus: Field? = nil, onSaved: @escaping (Book) -> Void) {
         self.book = book
+        self.initialFocus = focus
         self.onSaved = onSaved
         _title = State(initialValue: book.title)
         _authors = State(initialValue: book.authors.isEmpty ? [""] : book.authors)
@@ -82,6 +87,7 @@ struct EditView: View {
         }
         .padding(Theme.spacing * 1.4)
         .frame(width: 540)
+        .onAppear { focus = initialFocus }
         .sheet(isPresented: $showingSearch) {
             MetadataSearchView(
                 query: MetadataFetch.initialQuery(isbn: emptyToNil(isbn), title: title, author: firstAuthor)
@@ -204,7 +210,7 @@ struct EditView: View {
 
     private var fields: some View {
         VStack(alignment: .leading, spacing: 10) {
-            field("Title", $title)
+            field("Title", $title, focus: .title)
             VStack(alignment: .leading, spacing: 4) {
                 Text("Authors").font(.caption).foregroundStyle(Theme.subtle)
                 ForEach(authors.indices, id: \.self) { index in
@@ -228,17 +234,18 @@ struct EditView: View {
                 .font(.caption)
             }
             HStack(alignment: .bottom, spacing: 10) {
-                field("Series", $series)
+                field("Series", $series, focus: .series)
                 field("Book #", $seriesIndex, prompt: "e.g. 3").frame(width: 90)
             }
-            field("Publisher", $publisher)
-            field("ISBN", $isbn)
-            field("Language", $language)
+            field("Publisher", $publisher, focus: .publisher)
+            field("ISBN", $isbn, focus: .isbn)
+            field("Language", $language, focus: .language)
             VStack(alignment: .leading, spacing: 4) {
                 Text("Description").font(.caption).foregroundStyle(Theme.subtle)
                 // ponytail: description edits are plain text; renderedDescription handles non-HTML.
                 TextEditor(text: $descriptionText)
                     .font(.callout)
+                    .focused($focus, equals: .description)
                     .frame(height: 90)
                     .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Theme.subtle.opacity(0.3)))
             }
@@ -246,11 +253,12 @@ struct EditView: View {
         .frame(maxWidth: .infinity)
     }
 
-    private func field(_ label: String, _ text: Binding<String>, prompt: String = "") -> some View {
+    private func field(_ label: String, _ text: Binding<String>, prompt: String = "", focus field: Field? = nil) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(label).font(.caption).foregroundStyle(Theme.subtle)
             TextField(prompt, text: text)
                 .textFieldStyle(.roundedBorder)
+                .focused($focus, equals: field)
         }
     }
 
