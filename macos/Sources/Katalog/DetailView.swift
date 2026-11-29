@@ -138,6 +138,7 @@ struct DetailView: View {
             }
         }
         .id(book.id)   // fresh scroll position (at top) on every switch; swapped while faded out
+        .scrollEdgeEffectHidden(true, for: .top)   // no edge shade/line under the floating chrome
         // Swipe away: past the bottom, the trackpad's elastic overscroll first bounces; pulling
         // further closes the card. ponytail: needs elastic scrolling — a plain mouse wheel can't
         // overscroll, so those users keep the close button and Esc.
