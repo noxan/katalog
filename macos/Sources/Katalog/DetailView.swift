@@ -27,8 +27,6 @@ struct DetailView: View {
     @State private var expanded = false   // description shown in full
     @FocusState private var focus: BookDraft.Field?
     @State private var showingSearch = false
-    @State private var slideX: CGFloat = 0        // page offset while switching books
-    @State private var slideOpacity: Double = 1
     @State private var showingProposal = false
     @State private var confirmingDiscard = false
     @State private var closeAfterDiscard = false
@@ -45,8 +43,13 @@ struct DetailView: View {
     @State private var hoverArmed = false      // set once the pointer has moved from it
     @State private var swipedAway = false   // card flew up after an overscroll past the bottom
     @State private var hoverSide = 0   // -1 / 1 while the pointer is over that gutter
-    @State private var heroHeight: CGFloat = 0
     @State private var neighborTints: [Int64: Color] = [:]   // hero colors of the books beside this one
+
+    @State private var shift: CGFloat = 0   // the carousel's offset in pages: ∓1 while gliding to a neighbor
+    @State private var lead = 0             // the slot that holds the page in focus while gliding
+    @State private var pinned = 0           // slot kept visible beside the page, whether hovered or not
+    @State private var moving = false       // a switch is in flight
+    @State private var dimmed = false       // Reduce Motion: the carousel fades instead of gliding
 
     var body: some View {
         ZStack {
@@ -57,31 +60,22 @@ struct DetailView: View {
             GeometryReader { geo in
                 let size = CGSize(width: min(860, geo.size.width - 2 * Self.gutter), height: geo.size.height - 40)
                 ZStack {
-                    // The peeks travel with the page, so a switch never shows them drifting against it.
-                    Group {
-                        peek(-1, size)
-                        peek(1, size)
-                    }
-                    .offset(x: slideX)
-                    .opacity(slideOpacity)
-                    // The whole page slides — card, chrome and its chevrons — so the next one comes in from
-                    // where it peeked, bringing its own chevrons. Keyed here, not inside the ScrollView,
-                    // which doesn't animate its content's insertion.
+                    // One row: previous, current, next. Switching glides the whole row by a page.
                     ZStack {
-                        HStack(spacing: 0) {
-                            navButton(-1).frame(width: Self.gutter)
-                            card.frame(width: size.width, height: size.height)
-                                .offset(y: swipedAway ? -160 : 0)
-                                .opacity(swipedAway ? 0 : 1)
-                            navButton(1).frame(width: Self.gutter)
-                        }
-                        .id(book.id)   // fresh page (scroll at top); swapped without animation, see show(_:)
-                        .offset(x: slideX)
-                        .opacity(slideOpacity)
+                        ForEach([-1, 0, 1], id: \.self) { card($0, size) }
                     }
+                    .offset(x: shift * (size.width + Self.peekGap))
+                    .opacity(dimmed ? 0 : 1)
+                    // The chevrons belong to the window, not the card, so they stay put.
+                    HStack(spacing: 0) {
+                        navButton(-1).frame(width: Self.gutter)
+                        Color.clear.frame(width: size.width).allowsHitTesting(false)
+                        navButton(1).frame(width: Self.gutter)
+                    }
+                    .allowsHitTesting(!moving)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .clipped()   // the peeks run off the window edge
+                .clipped()   // the neighbors run off the window edge
             }
         }
         .background { shortcuts }
@@ -141,37 +135,62 @@ struct DetailView: View {
     }
 
     private static let gutter: CGFloat = 72
-    private static let slideDistance: CGFloat = 220   // how far a page travels while switching books
     private static let swipeAwayDistance: CGFloat = 110   // overscroll past the bottom that closes the card
     private static let peekGap: CGFloat = 40   // between the card and a peeking neighbor; the chevron sits in it
 
-    /// The book page itself: hero + description in one scrolling rounded card.
-    private var card: some View {
-        ScrollView {
-            VStack(spacing: 0) {
-                hero
-                lower
+    /// One page of the carousel: slot 0 is the book in focus, ±1 its neighbors. Every slot renders the
+    /// same read-only `BookPage`, so a neighbor gliding in already looks exactly like the card it becomes.
+    @ViewBuilder private func card(_ delta: Int, _ size: CGSize) -> some View {
+        let main = delta == 0
+        if let page = main ? book : neighbor(delta) {
+            let up = lead == delta   // in focus: no dimming, full shadow
+            let hovered = hoverSide == delta || (delta == 1 && Self.debugPeekNext)
+            let shown = main || hovered || pinned == delta
+            ScrollView {
+                if main, draft != nil {
+                    VStack(spacing: 0) { editHero; editLower }
+                } else {
+                    BookPage(book: page, tint: main ? heroTint : neighborTints[page.id] ?? Self.neutralHero,
+                             expanded: main ? $expanded : .constant(false),
+                             status: main ? $status : .constant(nil),
+                             filter: filter, edit: { edit($0) }, reveal: reveal, setCover: setCover)
+                }
             }
+            .id(page.id)   // fresh scroll position (at top) on every switch; swapped without animation
+            .scrollDisabled(!main)
+            // Swipe away: past the bottom, the trackpad's elastic overscroll first bounces; pulling
+            // further closes the card. ponytail: needs elastic scrolling — a plain mouse wheel can't
+            // overscroll, so those users keep the close button and Esc.
+            .onScrollGeometryChange(for: CGFloat.self) { g in
+                g.contentOffset.y - max(0, g.contentSize.height - g.containerSize.height)
+            } action: { _, overscroll in
+                if main, overscroll > Self.swipeAwayDistance { swipeAway() }
+            }
+            .frame(width: size.width, height: size.height)
+            .background(Theme.bg)
+            .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+            .brightness(up ? 0 : -0.12)   // recessed behind the card in focus
+            // Depth: a hairline rim catches the light, a soft shadow lifts the focused card.
+            .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous)
+                .strokeBorder(.white.opacity(0.12), lineWidth: 1))
+            .shadow(color: .black.opacity(up ? 0.6 : 0.2), radius: up ? 40 : 12, y: up ? 24 : 4)
+            // ponytail: chrome floats over the card (fixed while scrolling). Every slot carries it so it
+            // trades places with the glide; only the focused one is visible, and only the main is enabled.
+            .overlay(alignment: .topLeading) {
+                Group { if main, let d = draft { findOnlineButton(d) } else { closeButton } }
+                    .opacity(up ? 1 : 0).disabled(!up)
+            }
+            .overlay(alignment: .topTrailing) {
+                Group { if main { chrome } else { readChrome } }
+                    .opacity(up ? 1 : 0).disabled(!up)
+            }
+            .animation(reduceMotion ? nil : .smooth(duration: 0.2), value: draft == nil)
+            .offset(y: main && swipedAway ? -160 : 0)
+            .opacity(main ? (swipedAway ? 0 : 1) : shown ? 1 : 0)
+            .offset(x: CGFloat(delta) * (size.width + Self.peekGap + (shown ? 0 : 40)))
+            .animation(reduceMotion ? .easeInOut(duration: 0.2) : .spring(duration: 0.35), value: hovered)
+            .allowsHitTesting(main)
         }
-        // Swipe away: past the bottom, the trackpad's elastic overscroll first bounces; pulling
-        // further closes the card. ponytail: needs elastic scrolling — a plain mouse wheel can't
-        // overscroll, so those users keep the close button and Esc.
-        .onScrollGeometryChange(for: CGFloat.self) { g in
-            g.contentOffset.y - max(0, g.contentSize.height - g.containerSize.height)
-        } action: { _, overscroll in
-            if overscroll > Self.swipeAwayDistance { swipeAway() }
-        }
-        .background(Theme.bg)
-        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
-        // Depth: the card in focus floats above the grid and the peeking neighbors — a hairline
-        // rim catches the light, a deep soft shadow lifts it. Both live on the card so they slide with it.
-        .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous)
-            .strokeBorder(.white.opacity(0.12), lineWidth: 1))
-        .shadow(color: .black.opacity(0.6), radius: 40, y: 24)
-        // ponytail: chrome floats over the card (fixed while scrolling).
-        .overlay(alignment: .topLeading) { if let d = draft { findOnlineButton(d) } else { closeButton } }
-        .overlay(alignment: .topTrailing) { chrome }
-        .animation(reduceMotion ? nil : .smooth(duration: 0.2), value: draft == nil)
     }
 
     /// Hidden buttons carry the keyboard shortcuts: arrows step in read mode
@@ -196,90 +215,69 @@ struct DetailView: View {
 
     private static let neutralHero = Color(white: 0.22)
 
-    // MARK: Hero — cover-colored band, always dark-scheme so text stays white
+    // MARK: Edit mode layout — the read-mode page is BookPage
 
-    private var hero: some View {
-        #if DEBUG
-        _ = DescriptionHTMLCheck.run
-        #endif
-        return HStack(alignment: .top, spacing: 32) {
-            leftColumn
-            rightColumn
+    private var editHero: some View {
+        HStack(alignment: .top, spacing: 32) {
+            editCover
+            editFields
         }
         .padding(.horizontal, 64)
-        .padding(.top, draft == nil ? 40 : 64)   // edit mode clears the chrome row
+        .padding(.top, 64)   // clears the chrome row
         .padding(.bottom, 40)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { heroHeight = $0 }
-        .background(LinearGradient(colors: [heroTint.mix(with: .white, by: 0.12), heroTint],
-                                   startPoint: .top, endPoint: .bottom)
-            .animation(reduceMotion ? nil : .smooth(duration: 0.4), value: heroTint))
-        // Rubber-band: pulling down past the top shows more hero color, not the dark card fill.
-        .background(alignment: .top) {
-            heroTint.mix(with: .white, by: 0.12).frame(height: 2000).offset(y: -2000)
-        }
-        .environment(\.colorScheme, .dark)
+        .heroBackground(heroTint)
     }
 
-    // MARK: Lower — description, follows system appearance
-
-    private var lower: some View {
+    private var editLower: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Description").font(.system(size: 20, weight: .semibold, design: .serif))
-            if draft != nil {
-                // ponytail: description edits are plain text; renderedDescription handles non-HTML.
-                TextEditor(text: bind(\.descriptionText))
-                    .font(.body).scrollContentBackground(.hidden)
-                    .focused($focus, equals: .description)
-                    .frame(minHeight: 160)
-                    .padding(6)
-                    .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
-            } else if let desc = book.description, !desc.isEmpty {
-                Text(renderedDescription(desc)).font(.body).lineSpacing(3)
-                    .lineLimit(expanded ? nil : 6)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                // ponytail: character count stands in for "is it actually truncated".
-                if desc.count > 400 {
-                    Button(expanded ? "Less" : "More") { expanded.toggle() }
-                        .buttonStyle(.plain).foregroundStyle(Theme.accent)
+            // ponytail: description edits are plain text; renderedDescription handles non-HTML.
+            TextEditor(text: bind(\.descriptionText))
+                .font(.body).scrollContentBackground(.hidden)
+                .focused($focus, equals: .description)
+                .frame(minHeight: 160)
+                .padding(6)
+                .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+            InfoGrid(book: book, reveal: reveal) {
+                input("Language", \.language, .language)
+            } publisher: {
+                input("Publisher", \.publisher, .publisher)
+            } isbn: {
+                input("ISBN", \.isbn, .isbn)
+            } series: {
+                // Edited in the hero; mirrored here so the grid stays complete.
+                if let d = draft {
+                    Text([d.series, d.seriesIndex.isEmpty ? "" : "#\(d.seriesIndex)"].filter { !$0.isEmpty }.joined(separator: " "))
                 }
-            } else {
-                placeholder("Add description…", .description)
             }
-            information.padding(.top, 20)
+            .padding(.top, 20)
         }
         .padding(32)
         .frame(maxWidth: .infinity, minHeight: 200, alignment: .topLeading)
     }
 
-    // MARK: Left — cover
+    // MARK: Edit cover
 
-    private var leftColumn: some View {
-        let cover = ZStack {
-            if let image = draft?.coverImage {
-                Image(nsImage: image).resizable().aspectRatio(contentMode: .fill)
-            } else {
-                // removeCover forces the placeholder by hiding the current cover.
-                CoverImage(path: draft?.removeCover == true ? nil : book.coverPath, title: book.title,
-                           authors: book.authors.joined(separator: ", "), maxPixel: 600)
+    @ViewBuilder private var editCover: some View {
+        if let d = draft {
+            let cover = ZStack {
+                if let image = d.coverImage {
+                    Image(nsImage: image).resizable().aspectRatio(contentMode: .fill)
+                } else {
+                    // removeCover forces the placeholder by hiding the current cover.
+                    CoverImage(path: d.removeCover ? nil : book.coverPath, title: book.title,
+                               authors: book.authors.joined(separator: ", "), maxPixel: 600)
+                }
             }
-        }
-        .frame(width: 200, height: 300)
-        .background(Theme.surface)
-        .clipShape(RoundedRectangle(cornerRadius: 6))
-        .overlay(
-            RoundedRectangle(cornerRadius: 6)
-                .strokeBorder(dropTargeted ? Theme.accent : .clear, lineWidth: 3)
-        )
-        .shadow(color: .black.opacity(0.45), radius: 24, y: 14)
-        .dropDestination(for: URL.self) { urls, _ in
-            guard let url = urls.first, let data = try? Data(contentsOf: url),
-                  NSImage(data: data) != nil else { return false }
-            if let draft { draft.setCover(data) } else { setCover(data) }
-            return true
-        } isTargeted: { dropTargeted = $0 }
-        return Group {
-            if let d = draft { coverWell(cover, d) } else { cover }
+            .coverFrame(dropTargeted: dropTargeted)
+            .dropDestination(for: URL.self) { urls, _ in
+                guard let url = urls.first, let data = try? Data(contentsOf: url),
+                      NSImage(data: data) != nil else { return false }
+                d.setCover(data)
+                return true
+            } isTargeted: { dropTargeted = $0 }
+            coverWell(cover, d)
         }
     }
 
@@ -324,33 +322,17 @@ struct DetailView: View {
             }
         }
     }
+    // MARK: Edit fields — series, title, authors
 
-    // MARK: Right — series, title, authors, transfer
-
-    private var rightColumn: some View {
+    private var editFields: some View {
         VStack(alignment: .leading, spacing: 8) {
-            seriesEyebrow
-            if draft != nil { titleField } else {
-                Text(book.title)
-                    .font(.system(size: 30, weight: .bold, design: .serif))
-                    .foregroundStyle(.white)
-                    .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 6) {
+                input("Series", \.series, .series)
+                input("#", \.seriesIndex, .seriesIndex).frame(width: 56)
             }
-            if draft != nil { authorFields } else {
-                HStack(spacing: 0) {
-                    ForEach(Array(book.authors.enumerated()), id: \.offset) { i, author in
-                        FilterLink(text: author) { filter(author) }
-                        if i < book.authors.count - 1 { Text(", ") }
-                    }
-                    Image(systemName: "chevron.right").font(.caption.weight(.semibold)).padding(.leading, 4)
-                }
-                .font(.title3).foregroundStyle(.white.opacity(0.85))
-                if !heroFacts.isEmpty {
-                    Text(heroFacts.joined(separator: " · "))
-                        .font(.subheadline).foregroundStyle(.white.opacity(0.65))
-                }
-                transferSection.padding(.top, 16)
-            }
+            .font(.caption)
+            titleField
+            authorFields
             if let message = draft?.error ?? status {
                 Text(message).font(.caption).foregroundStyle(draft?.error == nil ? .white.opacity(0.7) : .red)
             }
@@ -391,25 +373,6 @@ struct DetailView: View {
         }
     }
 
-    @ViewBuilder private var seriesEyebrow: some View {
-        if draft != nil {
-            HStack(spacing: 6) {
-                input("Series", \.series, .series)
-                input("#", \.seriesIndex, .seriesIndex).frame(width: 56)
-            }
-            .font(.caption)
-        } else if let series = book.series, !series.isEmpty {
-            let pos = book.seriesIndex.map { " #\(BookDraft.formatIndex($0))" } ?? ""
-            // Same link behavior as the authors: underline only on hover.
-            FilterLink(text: "\(series.uppercased())\(pos) ›") { filter(series) }
-                .font(.caption.weight(.semibold)).tracking(1)
-                .foregroundStyle(.white.opacity(0.6))
-        } else {
-            Button { edit(.series) } label: { eyebrow("ADD SERIES…") }
-                .buttonStyle(.plain).foregroundStyle(.white.opacity(0.35))
-        }
-    }
-
     // MARK: Draft bindings and inputs
 
     private func bind(_ kp: ReferenceWritableKeyPath<BookDraft, String>) -> Binding<String> {
@@ -435,110 +398,6 @@ struct DetailView: View {
         ForEach(draft?.suggestions(field, draft?[keyPath: kp] ?? "") ?? [], id: \.self) {
             Text($0).textInputCompletion($0)
         }
-    }
-
-    private func eyebrow(_ text: String) -> some View {
-        Text(text).font(.caption.weight(.semibold)).tracking(1)
-    }
-
-    // MARK: Information — label-over-value cells, three per row
-
-    private var information: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Information").font(.system(size: 20, weight: .semibold, design: .serif))
-            VStack(spacing: 0) {
-                infoRow {
-                    infoCell("Format", first: true) { Text(book.format.uppercased()) }
-                    infoCell("Pages") { Text(pagesText) }
-                    infoCell("Added") { Text(formattedAdded) }
-                }
-                Divider()
-                infoRow {
-                    editableCell("Language", book.language.map(Self.languageName), \.language, .language, first: true)
-                    editableCell("Publisher", book.publisher, \.publisher, .publisher)
-                    editableCell("ISBN", book.isbn, \.isbn, .isbn)
-                }
-                Divider()
-                infoRow {
-                    infoCell("Series", first: true) { seriesValue }
-                    infoCell("File") {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(URL(fileURLWithPath: book.filePath).lastPathComponent)
-                                .lineLimit(1).truncationMode(.middle)
-                            Button { reveal() } label: { Text("Show in Finder ›") }
-                                .buttonStyle(.plain).foregroundStyle(Theme.accent).pointerStyle(.link)
-                        }
-                    }
-                    Color.clear.frame(maxWidth: .infinity)
-                }
-            }
-        }
-    }
-
-    private func infoRow<Content: View>(@ViewBuilder _ cells: () -> Content) -> some View {
-        HStack(alignment: .top, spacing: 0) { cells() }.padding(.vertical, 14)
-    }
-
-    private func infoCell<Value: View>(_ label: String, first: Bool = false,
-                                       @ViewBuilder _ value: () -> Value) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(label.uppercased()).font(.caption2.weight(.semibold)).tracking(0.8).foregroundStyle(Theme.subtle)
-            value().font(.subheadline).textSelection(.enabled)
-        }
-        .padding(.leading, first ? 0 : 16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .overlay(alignment: .leading) {
-            if !first { Rectangle().fill(.quaternary).frame(width: 1) }
-        }
-    }
-
-    @ViewBuilder private func editableCell(_ label: String, _ value: String?,
-                                           _ kp: ReferenceWritableKeyPath<BookDraft, String>,
-                                           _ field: BookDraft.Field, first: Bool = false) -> some View {
-        infoCell(label, first: first) {
-            if draft != nil { input(label, kp, field) }
-            else if let value, !value.isEmpty { Text(value) }
-            else { placeholder("Add \(label.lowercased())…", field) }
-        }
-    }
-
-    @ViewBuilder private var seriesValue: some View {
-        if let d = draft {
-            // Edited in the hero; mirrored here so the grid stays complete.
-            Text([d.series, d.seriesIndex.isEmpty ? "" : "#\(d.seriesIndex)"].filter { !$0.isEmpty }.joined(separator: " "))
-        } else if let series = book.series, !series.isEmpty {
-            let pos = book.seriesIndex.map { " #\(BookDraft.formatIndex($0))" } ?? ""
-            FilterLink(text: series + pos) { filter(series) }
-        } else {
-            placeholder("Add series…", .series)
-        }
-    }
-
-    /// The at-a-glance line under the authors, Apple Books style: format, length, language, publisher.
-    private var heroFacts: [String] { Self.heroFacts(book) }
-
-    fileprivate static func heroFacts(_ book: Book) -> [String] {
-        var facts = [book.format.uppercased()]
-        if book.pageCount > 0 { facts.append("\(book.pageCount) pages") }
-        else if book.pageCount < 0 { facts.append("~\(-book.pageCount) pages") }
-        if let code = book.language, !code.isEmpty { facts.append(languageName(code)) }
-        if let p = book.publisher, !p.isEmpty { facts.append(p) }
-        return facts
-    }
-
-    /// "de-DE" → "German"; unknown codes stay as they are.
-    fileprivate static func languageName(_ code: String) -> String {
-        Locale.current.localizedString(forLanguageCode: code) ?? code
-    }
-
-    private var pagesText: String {
-        book.pageCount > 0 ? "\(book.pageCount)" : book.pageCount < 0 ? "~\(-book.pageCount)" : "—"
-    }
-
-    private func placeholder(_ text: String, _ field: BookDraft.Field) -> some View {
-        Button(text) { edit(field) }
-            .buttonStyle(.plain)
-            .foregroundStyle(Theme.subtle.opacity(0.6))
     }
 
     /// Filter the main grid to `query` and close the detail.
@@ -590,48 +449,55 @@ struct DetailView: View {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) { onClose() }
     }
 
+    /// Make `next` the current book. The pages are identical to what is on screen, so the caller
+    /// runs this without animation and nothing visibly changes.
+    private func land(_ next: Book) {
+        book = next
+        shift = 0
+        lead = 0
+        expanded = false
+        // Prefetched, so the new page arrives in its own color instead of crossfading in.
+        if let tint = neighborTints[next.id] { heroTint = tint }
+        if draft != nil { draft = BookDraft(book: next, library: store.books) }
+    }
+
+    private func withoutAnimation(_ body: () -> Void) {
+        var t = Transaction(); t.disablesAnimations = true
+        withTransaction(t, body)
+    }
+
+    /// Glide to a neighbor: one continuous move of the whole row, the neighbor coming to the center
+    /// while the current card takes its place beside it. Then swap state while nothing can show.
     private func show(_ next: Book) {
-        let forward = (index ?? 0) < (ordered.firstIndex { $0.id == next.id } ?? 0)
-        // Explicit out → swap → in rather than an insertion/removal transition: SwiftUI left the
-        // removed page stuck half-faded over the grid. One page exists at a time, so nothing lingers.
-        let distance: CGFloat = reduceMotion ? 0 : (forward ? -1 : 1) * Self.slideDistance
-        withAnimation(.easeIn(duration: 0.15)) {
-            slideX = distance; slideOpacity = 0
-        } completion: {
-            var swap = Transaction(); swap.disablesAnimations = true
-            withTransaction(swap) {
-                book = next
-                expanded = false
-                // Prefetched, so the new page arrives in its own color instead of crossfading in.
-                if let tint = neighborTints[next.id] { heroTint = tint }
-                if draft != nil { draft = BookDraft(book: next, library: store.books) }
-                slideX = -distance
+        guard !moving else { return }
+        guard let delta = [-1, 1].first(where: { neighbor($0)?.id == next.id }) else {
+            land(next)   // a save reordered the library; there is nothing adjacent to glide to
+            return
+        }
+        moving = true
+        if reduceMotion {
+            // ponytail: a quick fade out and back in rather than a true crossfade.
+            withAnimation(.easeIn(duration: 0.1)) { dimmed = true } completion: {
+                withoutAnimation { land(next); moving = false }
+                withAnimation(.easeOut(duration: 0.1)) { dimmed = false }
             }
-            withAnimation(.smooth(duration: 0.3)) { slideX = 0; slideOpacity = 1 }
+            return
+        }
+        withoutAnimation { pinned = delta }   // the target appears in its slot at once, then glides
+        withAnimation(.smooth(duration: 0.5)) {
+            shift = -CGFloat(delta); lead = delta
+        } completion: {
+            // The old page now sits in the slot behind; keep it there until it recedes like a peek.
+            withoutAnimation { land(next); pinned = -delta; moving = false }
+            DispatchQueue.main.async {
+                if !moving { withAnimation(.smooth(duration: 0.3)) { pinned = 0 } }
+            }
         }
     }
 
     private func go(_ delta: Int) {
-        guard let next = neighbor(delta) else { return }
+        guard !moving, let next = neighbor(delta) else { return }
         if draft?.dirty == true { save(then: next) } else { show(next) }
-    }
-
-    private static let isoParser = ISO8601DateFormatter()
-    /// The library stores SQLite-style UTC timestamps.
-    private static let sqlParser: DateFormatter = {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "en_US_POSIX")
-        f.timeZone = TimeZone(identifier: "UTC")
-        f.dateFormat = "yyyy-MM-dd HH:mm:ss"
-        return f
-    }()
-    private static let dateDisplay: DateFormatter = {
-        let f = DateFormatter(); f.dateStyle = .medium; return f
-    }()
-    private var formattedAdded: String {
-        // ponytail: unknown ISO variant → show the raw string rather than hide the row.
-        if let d = Self.sqlParser.date(from: book.addedAt) ?? Self.isoParser.date(from: book.addedAt) { return Self.dateDisplay.string(from: d) }
-        return book.addedAt
     }
 
     // MARK: Chrome — close, edit + overflow menu
@@ -680,23 +546,6 @@ struct DetailView: View {
             }
         }
         .animation(.easeOut(duration: 0.15), value: hoverSide)
-    }
-
-    /// The neighbor's card peeking in beside this one while its gutter is hovered: a static copy of
-    /// its hero and description head, same size and radius, 16pt away.
-    @ViewBuilder private func peek(_ delta: Int, _ size: CGSize) -> some View {
-        if let n = neighbor(delta) {
-            let shown = hoverSide == delta || (delta == 1 && Self.debugPeekNext)
-            PeekCard(book: n, tint: neighborTints[n.id] ?? Self.neutralHero)
-            .frame(width: size.width, height: size.height)
-            .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
-            .brightness(-0.12)   // recessed behind the card in focus
-            .shadow(color: .black.opacity(0.2), radius: 12, y: 4)
-            .offset(x: CGFloat(delta) * (size.width + Self.peekGap + (shown || reduceMotion ? 0 : 40)))
-            .opacity(shown ? 1 : 0)
-            .animation(reduceMotion ? .easeInOut(duration: 0.2) : .spring(duration: 0.35), value: shown)
-            .allowsHitTesting(false)
-        }
     }
 
     private var closeButton: some View {
@@ -813,87 +662,6 @@ struct DetailView: View {
         }
     }
 
-    // MARK: Transfer
-
-    @ViewBuilder private var transferSection: some View {
-        if kindle.devices.isEmpty {
-            Text("Connect a Kindle to send").font(.caption).foregroundStyle(.white.opacity(0.5))
-        } else {
-            let working = kindle.busy(book)
-            ForEach(kindle.devices) { dev in
-                if kindle.onDevice(book) {
-                    Menu {
-                        Button(role: .destructive) { remove(from: dev) } label: {
-                            Label("Remove from \(dev.name)", systemImage: "trash")
-                        }
-                    } label: {
-                        HStack(spacing: 6) {
-                            if working { ProgressView().controlSize(.small) }
-                            else { Image(systemName: "checkmark") }
-                            Text(working ? "Removing…" : "On \(dev.name)")
-                        }
-                        .capsuleLabel(fill: .white.opacity(0.2), text: .white)
-                    }
-                    .menuStyle(.button)
-                    .buttonStyle(.plain)
-                    .menuIndicator(.hidden)
-                    .fixedSize()
-                    .disabled(working)
-                } else if kindle.scanning {
-                    // Keys aren't in yet — the book may already be on the device,
-                    // so don't imply it isn't with a Send button.
-                    Label {
-                        Text("Checking \(dev.name)…")
-                    } icon: { ProgressView().controlSize(.small) }
-                        .font(.subheadline).foregroundStyle(.white.opacity(0.7))
-                } else {
-                    Button { send(to: dev) } label: {
-                        HStack(spacing: 6) {
-                            if working { ProgressView().controlSize(.small) }
-                            Text(working ? "Converting…" : "Send to \(dev.name)")
-                        }
-                        .capsuleLabel(fill: .white, text: .black.opacity(0.85))
-                    }
-                    .buttonStyle(.plain)
-                    .fixedSize()
-                    .disabled(working)
-                }
-            }
-        }
-    }
-
-    /// Hand off to the watcher, which owns the work so it keeps running (and
-    /// stays visible in the status bar) after this page closes.
-    private func remove(from device: Device) { kindle.remove(book, from: device) }
-
-    private func send(to device: Device) {
-        do { kindle.send(book, epubPath: try store.transferPath(book), to: device) }
-        catch { status = "Failed: \(error.localizedDescription)" }
-    }
-}
-
-/// Text that reads as a link: pointing hand and underline on hover.
-private struct FilterLink: View {
-    let text: String
-    let action: () -> Void
-    @State private var hovering = false
-
-    var body: some View {
-        Button(text, action: action)
-            .buttonStyle(.plain)
-            .underline(hovering)
-            .pointerStyle(.link)
-            .onHover { hovering = $0 }
-    }
-}
-
-private extension View {
-    func capsuleLabel(fill: Color, text: Color) -> some View {
-        font(.subheadline.weight(.semibold))
-            .foregroundStyle(text)
-            .padding(.horizontal, 16).padding(.vertical, 7)
-            .background(fill, in: Capsule())
-    }
 }
 
 private extension Array {
@@ -917,56 +685,5 @@ private struct ChevronShape: Shape {
         p.addLine(to: CGPoint(x: r.maxX, y: r.midY))
         p.addLine(to: CGPoint(x: r.minX, y: r.maxY))
         return p
-    }
-}
-
-/// Static, read-only look of a book's card, for the neighbor peek.
-/// ponytail: duplicates the main card's read-mode layout instead of sharing it; that layout is
-/// entangled with edit-mode state and callbacks, and the peek never needs them.
-private struct PeekCard: View {
-    let book: Book
-    let tint: Color
-
-    var body: some View {
-        VStack(spacing: 0) {
-            HStack(alignment: .top, spacing: 32) {
-                CoverImage(path: book.coverPath, title: book.title,
-                           authors: book.authors.joined(separator: ", "), maxPixel: 600)
-                    .frame(width: 200, height: 300)
-                    .background(Theme.surface)
-                    .clipShape(RoundedRectangle(cornerRadius: 6))
-                    .shadow(color: .black.opacity(0.45), radius: 24, y: 14)
-                VStack(alignment: .leading, spacing: 8) {
-                    if let series = book.series, !series.isEmpty {
-                        let pos = book.seriesIndex.map { " #\(BookDraft.formatIndex($0))" } ?? ""
-                        Text("\(series.uppercased())\(pos) ›")
-                            .font(.caption.weight(.semibold)).tracking(1).foregroundStyle(.white.opacity(0.6))
-                    }
-                    Text(book.title)
-                        .font(.system(size: 30, weight: .bold, design: .serif))
-                        .foregroundStyle(.white)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Text(book.authors.joined(separator: ", ") + " ›")
-                        .font(.title3).foregroundStyle(.white.opacity(0.85))
-                    Text(DetailView.heroFacts(book).joined(separator: " · "))
-                        .font(.subheadline).foregroundStyle(.white.opacity(0.65))
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .padding(.horizontal, 64).padding(.vertical, 40)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(LinearGradient(colors: [tint.mix(with: .white, by: 0.12), tint],
-                                       startPoint: .top, endPoint: .bottom))
-            .environment(\.colorScheme, .dark)
-            VStack(alignment: .leading, spacing: 12) {
-                Text("Description").font(.system(size: 20, weight: .semibold, design: .serif))
-                if let desc = book.description, !desc.isEmpty {
-                    Text(renderedDescription(desc)).font(.body).lineSpacing(3).lineLimit(6)
-                }
-            }
-            .padding(32)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .background(Theme.bg)
-        }
     }
 }
