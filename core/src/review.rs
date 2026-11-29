@@ -351,12 +351,13 @@ fn words(text: &str) -> Vec<String> {
 }
 
 /// A series value that describes the book, the imprint or the publisher.
-/// `publishers` are the publishers of the books carrying it.
+/// `publishers` are those of the books carrying it; most of them must match,
+/// or one wrong publisher would condemn a real series.
 fn is_junk_series(name: &str, publishers: &[&str]) -> bool {
     let words = words(name);
     JUNK_SERIES.contains(&words.join(" ").as_str())
         || words.iter().any(|w| IMPRINT_WORDS.contains(&w.as_str()))
-        || publishers.iter().any(|p| series_key(p) == series_key(name))
+        || publishers.iter().filter(|p| series_key(p) == series_key(name)).count() * 2 > publishers.len()
 }
 
 fn series_junk(books: &[Book]) -> Vec<ReviewSuggestion> {
@@ -366,8 +367,7 @@ fn series_junk(books: &[Book]) -> Vec<ReviewSuggestion> {
             let publishers: Vec<&str> = names
                 .values()
                 .flatten()
-                .filter_map(|b| b.publisher.as_deref())
-                .filter(|p| !series_key(p).is_empty())
+                .map(|b| b.publisher.as_deref().unwrap_or_default())
                 .collect();
             let junk = names.keys().any(|name| is_junk_series(name, &publishers));
             junk.then(|| ReviewSuggestion {
@@ -533,6 +533,9 @@ mod tests {
     fn flags_series_that_are_not_series() {
         let mut penguin = book(7, "Emma", &["Jane Austen"], Some("Penguin"));
         penguin.publisher = Some("Penguin".into());
+        // One book with a wrong publisher doesn't make its series junk.
+        let mut culture = book(13, "Look to Windward", &["Iain Banks"], Some("Culture"));
+        culture.publisher = Some("Culture".into());
         let books = [
             book(1, "Dune", &["Frank Herbert"], Some("NOVEL")),
             book(2, "Emma", &["Jane Austen"], Some("Novels")),
@@ -543,6 +546,8 @@ mod tests {
             book(9, "Foundation", &["Isaac Asimov"], Some("Foundation")),
             book(10, "Star Wars", &["A"], Some("Star Wars")),
             book(11, "Star Wars 2", &["B"], Some("Star Wars")),
+            culture,
+            book(14, "Excession", &["Iain Banks"], Some("Culture")),
             book(12, "Dune 2", &["Frank Herbert"], Some("The Novel Experiment")),
         ];
         let found = of(ReviewKind::SeriesJunk, &books);
