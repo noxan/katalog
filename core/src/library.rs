@@ -505,8 +505,12 @@ impl Library {
                 }
             }
             if let Err(e) = tx.commit() {
-                // Undo the placement; the row still names the original.
-                if moved {
+                // Undo the placement; the row still names the original. With a
+                // temp placed at a new path the original is still intact, so
+                // drop the edited copy rather than rename it over the original.
+                if moved && temp.is_some() && !case_only {
+                    let _ = fs::remove_file(&file_path);
+                } else if moved {
                     let _ = fs::rename(&file_path, &orig_path);
                 }
                 return Err(e.into());
