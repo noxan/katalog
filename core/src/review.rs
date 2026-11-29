@@ -614,7 +614,7 @@ fn series_siblings(books: &[Book], online: &[OnlineSeries], taken: &[i64]) -> Ve
     }
     authors
         .into_iter()
-        .filter(|(_, (series, unset))| !series.is_empty() && !unset.is_empty() && series.len() * 3 >= unset.len())
+        .filter(|(_, (series, unset))| !unset.is_empty() && (series.len() >= unset.len() || series.len() >= 2 && series.len() * 3 >= unset.len()))
         .map(|(key, (series, unset))| {
             let mut names: BTreeMap<&str, usize> = BTreeMap::new();
             for name in series {
@@ -1084,15 +1084,15 @@ mod tests {
 
     #[test]
     fn books_in_other_cards_are_not_counted_or_suggested() {
-        let mut books = many("Ben Aaronovitch", Some("Rivers of London"), 1, 1);
+        let mut books = many("Ben Aaronovitch", Some("Rivers of London"), 1, 2);
         books.extend(many("Ben Aaronovitch", None, 10, 4));
         books.push(book(20, "Rivers 05 - Foxglove Summer", &["Ben Aaronovitch"], None));
         let found = [online(10, &[("Q1", &["Rivers of London"], Some(2.0))])];
         let cards = siblings(&books, &found);
         let ids: Vec<_> = cards[0].items.iter().map(|i| i.book_id).collect();
         assert_eq!(ids, [11, 12, 13]);
-        // Without the claimed books the ratio fails: 1 series vs 8 loose.
-        let mut books = many("Ben Aaronovitch", Some("Rivers of London"), 1, 1);
+        // Without the claimed books the ratio fails: 2 series vs 13 loose.
+        let mut books = many("Ben Aaronovitch", Some("Rivers of London"), 1, 2);
         books.extend(many("Ben Aaronovitch", None, 10, 3));
         books.extend(many("Ben Aaronovitch", None, 30, 10));
         let claimed: Vec<_> = (30..40).map(|id| online(id, &[("Q1", &["Rivers of London"], None)])).collect();
@@ -1111,6 +1111,8 @@ mod tests {
         assert!(siblings(&books, &[]).is_empty());
         // The junk-series books are themselves candidates once there is evidence.
         books.push(book(5, "E", &["Ben Aaronovitch"], Some("Rivers of London")));
+        assert!(siblings(&books, &[]).is_empty(), "one series book is too little");
+        books.push(book(6, "F", &["Ben Aaronovitch"], Some("Rivers of London")));
         let ids: Vec<_> = siblings(&books, &[])[0].items.iter().map(|i| i.book_id).collect();
         assert_eq!(ids, [1, 3, 4]);
     }
