@@ -84,21 +84,29 @@ pub struct ReviewSuggestion {
 }
 
 pub fn suggest(books: &[Book]) -> Vec<ReviewSuggestion> {
-    suggest_with(books, &[])
+    suggest_with(books, &[], &[])
 }
 
 /// `online` is what lookups found; a book found online is not also suggested
-/// from its title.
-pub fn suggest_with(books: &[Book], online: &[OnlineSeries]) -> Vec<ReviewSuggestion> {
+/// from its title. `skipped` holds the keys of declined suggestions and of
+/// declined books (`key#id`): those no longer claim their books.
+pub fn suggest_with(books: &[Book], online: &[OnlineSeries], skipped: &[String]) -> Vec<ReviewSuggestion> {
+    let claimed = |cards: &[ReviewSuggestion]| -> Vec<i64> {
+        cards
+            .iter()
+            .filter(|s| !skipped.contains(&s.key))
+            .flat_map(|s| s.items.iter().filter(|i| !skipped.contains(&format!("{}#{}", s.key, i.book_id))))
+            .map(|i| i.book_id)
+            .collect()
+    };
     let found = series_found(books, online);
-    let taken: Vec<i64> = found.iter().flat_map(|s| s.items.iter().map(|i| i.book_id)).collect();
+    let taken = claimed(&found);
     let mut out = author_spellings(books);
     out.extend(author_splits(books));
     out.extend(series_names(books));
     out.extend(found);
     let titled = series_in_titles(books, &taken);
-    let taken: Vec<i64> =
-        taken.into_iter().chain(titled.iter().flat_map(|s| s.items.iter().map(|i| i.book_id))).collect();
+    let taken: Vec<i64> = taken.into_iter().chain(claimed(&titled)).collect();
     out.extend(series_siblings(books, online, &taken));
     out.extend(titled);
     out.extend(series_junk(books));
@@ -945,6 +953,7 @@ mod tests {
                 // Several series: the one with a number wins over the first.
                 online(4, &[("Q9", &["City Watch"], None), ("Q8", &["Discworld"], Some(8.0))]),
             ],
+            &[],
         );
         let found: Vec<_> = found.iter().filter(|s| s.kind == ReviewKind::SeriesFound).collect();
         assert_eq!(found.len(), 2);
@@ -974,6 +983,7 @@ mod tests {
                 online(3, &[("Q1", rivers, Some(3.0))]),
                 online(4, &[("Q5", &["Culture"], Some(1.0))]),
             ],
+            &[],
         );
         // Book 2 only gains a number; 1 has one, 3 is in another series. The
         // lookup claims book 4 before its title does.
@@ -1011,6 +1021,18 @@ mod tests {
     }
 
     #[test]
+    fn a_skipped_card_no_longer_claims_its_books() {
+        let books = [book(1, "Culture 01 - Consider Phlebas", &["Iain Banks"], None)];
+        let o = [online(1, &[("Q5", &["Culture"], Some(1.0))])];
+        let kinds = |skipped: &[String]| -> Vec<ReviewKind> {
+            suggest_with(&books, &o, skipped).iter().map(|s| s.kind).collect()
+        };
+        assert_eq!(kinds(&[]), [ReviewKind::SeriesFound]);
+        assert_eq!(kinds(&["found:Q5".into()]), [ReviewKind::SeriesFound, ReviewKind::SeriesInTitle]);
+        assert_eq!(kinds(&["found:Q5#1".into()]), [ReviewKind::SeriesFound, ReviewKind::SeriesInTitle]);
+    }
+
+    #[test]
     fn matches_authors_across_spellings() {
         assert!(same_person("Iain M. Banks".into(), "Iain Banks".into()));
         assert!(same_person("Ben Aaronovitch".into(), "Ben Aaronovich".into()));
@@ -1019,7 +1041,7 @@ mod tests {
     }
 
     fn siblings(books: &[Book], online: &[OnlineSeries]) -> Vec<ReviewSuggestion> {
-        suggest_with(books, online).into_iter().filter(|s| s.kind == ReviewKind::SeriesSibling).collect()
+        suggest_with(books, online, &[]).into_iter().filter(|s| s.kind == ReviewKind::SeriesSibling).collect()
     }
 
     fn many(author: &str, series: Option<&str>, from: i64, n: i64) -> Vec<Book> {

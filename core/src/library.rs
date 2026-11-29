@@ -213,12 +213,14 @@ impl Library {
     }
 
     /// Metadata that looks inconsistent across the library, for Review mode.
-    /// `online` is what series lookups found for these books, if any.
+    /// `online` is what series lookups found for these books, if any; `skipped`
+    /// the declined suggestion and book keys.
     pub fn review_suggestions(
         &self,
         online: Vec<crate::review::OnlineSeries>,
+        skipped: Vec<String>,
     ) -> Result<Vec<crate::review::ReviewSuggestion>, KatalogError> {
-        Ok(crate::review::suggest_with(&self.list()?, &online))
+        Ok(crate::review::suggest_with(&self.list()?, &online, &skipped))
     }
 
     /// One-time catch-up for rows imported before the parser read publisher,

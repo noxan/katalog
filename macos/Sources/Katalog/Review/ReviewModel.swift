@@ -75,9 +75,10 @@ final class ReviewModel: ObservableObject {
     /// The core's suggestions with whatever Wikidata is already known to say,
     /// read from the cache: no network.
     private func suggest(_ store: LibraryStore) async -> [ReviewSuggestion] {
-        let base = await store.reviewSuggestions()
+        let skipped = Array(skipped)
+        let base = await store.reviewSuggestions(skipped: skipped)
         let online = await series.known(seriesCandidates(base, store.books)).found
-        return online.isEmpty ? base : await store.reviewSuggestions(online: online)
+        return online.isEmpty ? base : await store.reviewSuggestions(online: online, skipped: skipped)
     }
 
     /// Books that could gain a series: without one (or with a junk one), or
