@@ -59,7 +59,13 @@ struct DetailView: View {
                     peek(1, size)
                     HStack(spacing: 0) {
                         navButton(-1).frame(width: Self.gutter)
-                        card.frame(width: size.width, height: size.height)
+                        // The whole card slides (chrome included), so the next one comes in from where it peeked.
+                        // Keyed here, not inside the ScrollView, which doesn't animate its content's insertion.
+                        ZStack {
+                            card.id(book.id)
+                                .transition(reduceMotion ? .opacity : .push(from: slideEdge))
+                        }
+                        .frame(width: size.width, height: size.height)
                         navButton(1).frame(width: Self.gutter)
                     }
                 }
@@ -133,8 +139,6 @@ struct DetailView: View {
                 hero
                 lower
             }
-            .id(book.id)
-            .transition(reduceMotion ? .opacity : .push(from: slideEdge))
         }
         .background(Theme.bg)
         .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
