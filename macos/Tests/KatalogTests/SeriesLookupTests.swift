@@ -109,6 +109,7 @@ private func resolved(_ book: Book, _ works: [WikidataWork]) -> OnlineSeries? {
 }
 
 @Test func findsTheFamilyNameInListedAndSuffixedForms() {
+    #expect(SeriesMatch.familyName("Anna Smith-Jones") == "Smith-Jones")
     #expect(SeriesMatch.familyName("Tolkien, J.R.R.") == "Tolkien")
     #expect(SeriesMatch.familyName("Martin Luther King Jr.") == "King")
     #expect(SeriesMatch.familyName("Frank Herbert") == "Herbert")

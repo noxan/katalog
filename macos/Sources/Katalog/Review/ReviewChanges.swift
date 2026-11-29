@@ -45,6 +45,10 @@ extension ReviewSuggestion {
             series = keep
             index = Self.index(book, into: series, item.newIndex)
         case .seriesFound:
+            // Only a book still as it was: its series as recorded on the card,
+            // or none/junk when the card has none.
+            let now = (book.series ?? "").trimmingCharacters(in: .whitespaces)
+            guard now == item.current || item.current.isEmpty && isJunkSeriesName(name: now) else { return nil }
             // A series the book already has stays as spelled; it only gains the number.
             series = item.current.isEmpty ? keep : book.series
             index = Self.index(book, into: series, item.newIndex)

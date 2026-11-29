@@ -166,6 +166,12 @@ pub fn same_person(a: String, b: String) -> bool {
     !a.is_empty() && same_author(&a, &b)
 }
 
+/// Whether a series value is not a series (a kind of book, an imprint).
+#[uniffi::export]
+pub fn is_junk_series_name(name: String) -> bool {
+    is_junk_series(&name, &[])
+}
+
 /// Every distinct author name with the books carrying it, in name order.
 fn books_by_author(books: &[Book]) -> BTreeMap<&str, Vec<&Book>> {
     let mut names: BTreeMap<&str, Vec<&Book>> = BTreeMap::new();

@@ -136,7 +136,7 @@ enum SeriesMatch {
         let name = author.components(separatedBy: ",").first ?? author
         var words = name.split(separator: " ").map(String.init)
         while words.count > 1, ["jr", "sr", "ii", "iii", "iv"].contains(key(words.last!)) { words.removeLast() }
-        return (words.last ?? "").filter { $0.isLetter || $0 == "'" }
+        return (words.last ?? "").filter { $0.isLetter || $0 == "'" || $0 == "-" }
     }
 
     /// The searches for a book, in order: a title in any series, then the title

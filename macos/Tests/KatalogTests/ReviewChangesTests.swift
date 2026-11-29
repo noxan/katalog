@@ -79,3 +79,10 @@ private func item(_ title: String? = nil, index: Double? = nil) -> ReviewItem {
     let sibling = ReviewSuggestion(key: "sibling:x", kind: .seriesSibling, options: ["Dune"], items: [item()])
     #expect(try #require(sibling.edit(for: item(), book: stray, keep: "Dune")).seriesIndex == nil)
 }
+
+@Test func foundEditIgnoresABookWhoseSeriesChanged() {
+    let found = ReviewSuggestion(key: "found:Q1", kind: .seriesFound, options: ["Dune"], items: [item(index: 2)])
+    #expect(found.edit(for: item(index: 2), book: book(series: "Other"), keep: "Dune") == nil)
+    let own = ReviewItem(bookId: 1, current: "Dune", newAuthors: [], newTitle: nil, newIndex: 2)
+    #expect(found.edit(for: own, book: book(series: "Changed"), keep: "Dune") == nil)
+}
