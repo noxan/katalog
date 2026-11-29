@@ -507,10 +507,17 @@ impl Library {
                     fs::copy(&old, &dest)?;
                     fs::remove_file(&old)?;
                 }
-                self.lock().execute(
+                let updated = self.lock().execute(
                     "UPDATE books SET file_path = ?1 WHERE id = ?2",
                     rusqlite::params![dest.to_string_lossy(), book.id],
-                )?;
+                );
+                if let Err(e) = updated {
+                    // Put the file back so the row's path still exists.
+                    if fs::rename(&dest, &old).is_err() && fs::copy(&dest, &old).is_ok() {
+                        let _ = fs::remove_file(&dest);
+                    }
+                    return Err(e.into());
+                }
                 Ok(dest)
             })();
             match moved {

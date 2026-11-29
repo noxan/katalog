@@ -266,3 +266,33 @@ fn backfill_retries_only_failed_files_after_relaunch() {
     assert_eq!(lib.get(broken.id).unwrap().unwrap().page_count, broken.page_count);
     assert_eq!(lib.backfill_from_files().unwrap(), 0);
 }
+
+/// A failing index UPDATE after a file moved puts the file back where the row says.
+#[test]
+fn move_books_failure_moves_the_file_back() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("library.db");
+    let old_dir = tmp.path().join("books");
+    let new_dir = tmp.path().join("elsewhere");
+    let lib = katalog::Library::open(
+        db.to_string_lossy().into_owned(),
+        old_dir.to_string_lossy().into_owned(),
+    )
+    .unwrap();
+    let book = lib.import(fixture(), true, true).unwrap();
+
+    rusqlite::Connection::open(&db)
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER fail_path BEFORE UPDATE OF file_path ON books
+             BEGIN SELECT RAISE(ABORT, 'x'); END;",
+        )
+        .unwrap();
+
+    let failed = lib.move_books(new_dir.to_string_lossy().into_owned()).unwrap();
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    let row = lib.get(book.id).unwrap().unwrap();
+    assert_eq!(row.file_path, book.file_path);
+    assert!(Path::new(&row.file_path).exists(), "file back at the row's path");
+    assert!(!new_dir.join(Path::new(&book.file_path).strip_prefix(&old_dir).unwrap()).exists());
+}
