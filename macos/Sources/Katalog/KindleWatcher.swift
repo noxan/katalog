@@ -139,6 +139,7 @@ final class KindleWatcher: NSObject, ObservableObject {
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { return }
+            for device in devices { self.removeOrphanParts(in: device.documents) }
             let scans = devices.map { ($0, self.bookFiles(in: $0.documents)) }
             let total = scans.reduce(0) { $0 + $1.1.count }
             Self.log.info("rescan: ebook files=\(total)")
@@ -292,6 +293,15 @@ final class KindleWatcher: NSObject, ObservableObject {
         Self.log.info("key scan finished: cache hits=\(cacheHits) parsed=\(parsed) failures=\(failures)")
     }
 
+    /// Delete `.<uuid>.mobi.part` files an unplug mid-send left behind; only
+    /// those, never other hidden files.
+    private func removeOrphanParts(in root: URL) {
+        guard let names = try? FileManager.default.contentsOfDirectory(atPath: root.path) else { return }
+        for name in names where name.hasPrefix(".") && name.hasSuffix(".mobi.part") {
+            try? FileManager.default.removeItem(at: root.appendingPathComponent(name))
+        }
+    }
+
     private static let ebookExts: Set<String> = ["epub", "mobi", "azw", "azw3", "prc", "kfx"]
 
     /// Recursively find ebook files under a device — Kindles organize books in
@@ -433,6 +443,13 @@ final class KindleWatcher: NSObject, ObservableObject {
             }
         } catch {
             try? fm.removeItem(at: part)
+            let e = error as NSError
+            if e.domain == NSPOSIXErrorDomain && e.code == Int(ENOSPC)
+                || (e.userInfo[NSUnderlyingErrorKey] as? NSError).map({
+                    $0.domain == NSPOSIXErrorDomain && $0.code == Int(ENOSPC) }) == true {
+                throw NSError(domain: "Katalog", code: 2, userInfo: [NSLocalizedDescriptionKey:
+                    "Not enough space on the Kindle to replace this book; free up space or remove it first."])
+            }
             throw error
         }
         // Record the file we just wrote in the on-device index so the next
