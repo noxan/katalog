@@ -363,8 +363,8 @@ struct DetailView: View {
             }
             .font(.caption)
         } else if let series = book.series, !series.isEmpty {
-            let pos = book.seriesIndex.map { "BOOK \(BookDraft.formatIndex($0)), " } ?? ""
-            Button { filter(series) } label: { eyebrow("\(pos)\(series.uppercased()) ›") }
+            let pos = book.seriesIndex.map { " #\(BookDraft.formatIndex($0))" } ?? ""
+            Button { filter(series) } label: { eyebrow("\(series.uppercased())\(pos) ›") }
                 .buttonStyle(.plain).pointerStyle(.link)
                 .foregroundStyle(.white.opacity(0.6))
         } else {
