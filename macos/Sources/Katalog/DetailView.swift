@@ -42,6 +42,7 @@ struct DetailView: View {
     #endif
     @State private var hoverOrigin: CGPoint?   // first pointer position seen in a gutter since opening
     @State private var hoverArmed = false      // set once the pointer has moved from it
+    @State private var swipedAway = false   // card flew up after an overscroll past the bottom
     @State private var hoverSide = 0   // -1 / 1 while the pointer is over that gutter
     @State private var heroHeight: CGFloat = 0
     @State private var neighborTints: [Int64: Color] = [:]   // hero colors of the books beside this one
@@ -66,6 +67,8 @@ struct DetailView: View {
                                 .transition(reduceMotion ? .opacity : .push(from: slideEdge))
                         }
                         .frame(width: size.width, height: size.height)
+                        .offset(y: swipedAway ? -160 : 0)
+                        .opacity(swipedAway ? 0 : 1)
                         navButton(1).frame(width: Self.gutter)
                     }
                 }
@@ -130,6 +133,7 @@ struct DetailView: View {
     }
 
     private static let gutter: CGFloat = 72
+    private static let swipeAwayDistance: CGFloat = 110   // overscroll past the bottom that closes the card
     private static let peekGap: CGFloat = 40   // between the card and a peeking neighbor; the chevron sits in it
 
     /// The book page itself: hero + description in one scrolling rounded card.
@@ -137,10 +141,25 @@ struct DetailView: View {
         ScrollView {
             VStack(spacing: 0) {
                 hero
-                lower
+                // Dark runs on past a short page, so the hero-colored top half of the fill never shows here.
+                lower.background { Theme.bg.padding(.bottom, -2000) }
             }
         }
-        .background(Theme.bg)
+        // Swipe away: past the bottom, the trackpad's elastic overscroll first bounces; pulling
+        // further closes the card. ponytail: needs elastic scrolling — a plain mouse wheel can't
+        // overscroll, so those users keep the close button and Esc.
+        .onScrollGeometryChange(for: CGFloat.self) { g in
+            g.contentOffset.y - max(0, g.contentSize.height - g.containerSize.height)
+        } action: { _, overscroll in
+            if overscroll > Self.swipeAwayDistance { swipeAway() }
+        }
+        // Rubber-band fill: pulling down past the top reveals more hero color, past the bottom more dark.
+        .background {
+            VStack(spacing: 0) {
+                heroTint.mix(with: .white, by: 0.12)
+                Theme.bg
+            }
+        }
         .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
         // Depth: the card in focus floats above the grid and the peeking neighbors — a hairline
         // rim catches the light, a deep soft shadow lifts it. Both live on the card so they slide with it.
@@ -557,6 +576,12 @@ struct DetailView: View {
             book = saved
             if let next { show(next) } else { draft = nil }
         }
+    }
+
+    private func swipeAway() {
+        guard !swipedAway, draft == nil else { return }   // never swipe away unsaved edits
+        withAnimation(.easeIn(duration: 0.22)) { swipedAway = true }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) { onClose() }
     }
 
     private func show(_ next: Book) {
