@@ -57,8 +57,13 @@ struct DetailView: View {
             GeometryReader { geo in
                 let size = CGSize(width: min(860, geo.size.width - 2 * Self.gutter), height: geo.size.height - 40)
                 ZStack {
-                    peek(-1, size)
-                    peek(1, size)
+                    // The peeks travel with the page, so a switch never shows them drifting against it.
+                    Group {
+                        peek(-1, size)
+                        peek(1, size)
+                    }
+                    .offset(x: slideX)
+                    .opacity(slideOpacity)
                     // The whole page slides — card, chrome and its chevrons — so the next one comes in from
                     // where it peeked, bringing its own chevrons. Keyed here, not inside the ScrollView,
                     // which doesn't animate its content's insertion.
