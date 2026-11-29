@@ -560,7 +560,11 @@ impl Library {
                 // rename fails across volumes; copy then delete covers that.
                 if fs::rename(&old, &dest).is_err() {
                     fs::copy(&old, &dest)?;
-                    fs::remove_file(&old)?;
+                    // Don't leave a copy the restore scan would index as a duplicate.
+                    if let Err(e) = fs::remove_file(&old) {
+                        let _ = fs::remove_file(&dest);
+                        return Err(e.into());
+                    }
                 }
                 let updated = self.lock().execute(
                     "UPDATE books SET file_path = ?1 WHERE id = ?2",
