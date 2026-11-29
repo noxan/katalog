@@ -32,7 +32,9 @@ struct EditView: View {
     @State private var showingSearch = false
     @FocusState private var focus: Field?
 
-    enum Field: Hashable { case title, series, publisher, isbn, language, description }
+    @State private var known: [Field: [String]] = [:]   // distinct library values per field, for suggestions
+
+    enum Field: Hashable { case author, title, series, publisher, isbn, language, description }
     private let initialFocus: Field?
 
     init(book: Book, focus: Field? = nil, onSaved: @escaping (Book) -> Void) {
@@ -87,7 +89,15 @@ struct EditView: View {
         }
         .padding(Theme.spacing * 1.4)
         .frame(width: 540)
-        .onAppear { focus = initialFocus }
+        .onAppear {
+            focus = initialFocus
+            known = [
+                .author: store.books.flatMap(\.authors),
+                .series: store.books.compactMap(\.series),
+                .publisher: store.books.compactMap(\.publisher),
+                .language: store.books.compactMap(\.language),
+            ].mapValues { Array(Set($0.filter { !$0.isEmpty })).sorted() }
+        }
         .sheet(isPresented: $showingSearch) {
             MetadataSearchView(
                 query: MetadataFetch.initialQuery(isbn: emptyToNil(isbn), title: title, author: firstAuthor)
@@ -217,6 +227,7 @@ struct EditView: View {
                     HStack(spacing: 6) {
                         TextField("Author", text: $authors[index])
                             .textFieldStyle(.roundedBorder)
+                            .textInputSuggestions { suggestionList(.author, authors[index]) }
                         if authors.count > 1 {
                             Button { authors.remove(at: index) } label: {
                                 Image(systemName: "xmark.circle.fill")
@@ -259,7 +270,16 @@ struct EditView: View {
             TextField(prompt, text: text)
                 .textFieldStyle(.roundedBorder)
                 .focused($focus, equals: field)
+                .textInputSuggestions { suggestionList(field, text.wrappedValue) }
         }
+    }
+
+    /// Up to 8 known values starting with `text` (case-insensitive), never the exact current value.
+    @ViewBuilder private func suggestionList(_ field: Field?, _ text: String) -> some View {
+        let typed = text.trimmingCharacters(in: .whitespaces)
+        let matches = typed.isEmpty ? [] : (field.flatMap { known[$0] } ?? [])
+            .filter { $0.lowercased().hasPrefix(typed.lowercased()) && $0 != typed }
+        ForEach(matches.prefix(8), id: \.self) { Text($0).textInputCompletion($0) }
     }
 
     // MARK: Online lookup
