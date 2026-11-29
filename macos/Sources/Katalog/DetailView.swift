@@ -279,13 +279,14 @@ struct DetailView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             if draft != nil { authorFields } else {
-                ForEach(book.authors, id: \.self) { author in
-                    HStack(spacing: 4) {
+                HStack(spacing: 0) {
+                    ForEach(Array(book.authors.enumerated()), id: \.offset) { i, author in
                         FilterLink(text: author) { filter(author) }
-                        Image(systemName: "chevron.right").font(.caption.weight(.semibold))
+                        if i < book.authors.count - 1 { Text(", ") }
                     }
-                    .font(.title3).foregroundStyle(.white.opacity(0.85))
+                    Image(systemName: "chevron.right").font(.caption.weight(.semibold)).padding(.leading, 4)
                 }
+                .font(.title3).foregroundStyle(.white.opacity(0.85))
                 transferSection.padding(.top, 16)
             }
             if let message = draft?.error ?? status {
