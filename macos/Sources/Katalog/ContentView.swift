@@ -27,6 +27,7 @@ struct ContentView: View {
     @State private var prompts: [DuplicatePrompt] = []
     @State private var pendingRemoval: Book?
     @State private var searchText = ""
+    @State private var toolbarInset: CGFloat = 0   // toolbar height, re-applied after the blur layer ignores it
     // Review mode swaps the grid for suggestions about the library's metadata.
     @State private var reviewing = false
     @StateObject private var review = ReviewModel()
@@ -71,6 +72,11 @@ struct ContentView: View {
     var body: some View {
         ZStack {
             mainContent
+                // Blur the full window height: the grid draws under the toolbar but its bounds stop
+                // at the safe area, so blurring only the bounds left a seam at the toolbar's edge.
+                // The grid's ScrollView still insets its content by the safe area.
+                .safeAreaPadding(.top, toolbarInset)   // ...but keep the grid's content below the toolbar
+                .ignoresSafeArea(.container, edges: .top)
                 // Calm, not just soft: heavy blur, muted color and darker, all ramped together
                 // so busy covers recede into a quiet wash behind the card.
                 .blur(radius: detail == nil ? 0 : 60)
@@ -84,6 +90,7 @@ struct ContentView: View {
         .animation(reduceMotion ? .easeInOut(duration: 0.2) : .spring(duration: 0.45, bounce: 0.15), value: detail != nil)
         .coordinateSpace(name: "library")
         .onGeometryChange(for: CGSize.self) { $0.size } action: { windowSize = $0 }
+        .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.top } action: { toolbarInset = $0 }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Theme.bg)
         .alert("Library folder unavailable",
