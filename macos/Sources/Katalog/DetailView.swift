@@ -34,6 +34,12 @@ struct DetailView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var confirmingRemoval = false
     @State private var heroTint = Self.neutralHero
+    #if DEBUG
+    /// Screenshot aid. Forcing hoverSide doesn't stick: the gutter's first onHover(false) resets it.
+    private static let debugPeekNext = CommandLine.arguments.contains("-KatalogPeekNext")
+    #else
+    private static let debugPeekNext = false
+    #endif
     @State private var hoverSide = 0   // -1 / 1 while the pointer is over that gutter
     @State private var heroHeight: CGFloat = 0
     @State private var neighborTints: [Int64: Color] = [:]   // hero colors of the books beside this one
@@ -75,9 +81,6 @@ struct DetailView: View {
             heroTint = color.map(Color.init(nsColor:)) ?? Self.neutralHero
         }
         .task(id: book.id) {
-            #if DEBUG
-            if CommandLine.arguments.contains("-KatalogPeekNext") { hoverSide = 1 }   // screenshot aid
-            #endif
             for n in [neighbor(-1), neighbor(1)].compactMap({ $0 }) where neighborTints[n.id] == nil {
                 let path = n.coverPath
                 let color = await Task.detached { path.flatMap { heroColor(forCover: $0) } }.value
@@ -596,7 +599,7 @@ struct DetailView: View {
     /// color over the dark lower section, same size and radius, 16pt away.
     @ViewBuilder private func peek(_ delta: Int, _ size: CGSize) -> some View {
         if let n = neighbor(delta) {
-            let shown = hoverSide == delta
+            let shown = hoverSide == delta || (delta == 1 && Self.debugPeekNext)
             VStack(spacing: 0) {
                 let tint = neighborTints[n.id] ?? Self.neutralHero
                 LinearGradient(colors: [tint.mix(with: .white, by: 0.12), tint], startPoint: .top, endPoint: .bottom)
