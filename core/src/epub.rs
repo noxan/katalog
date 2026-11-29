@@ -165,14 +165,14 @@ fn word_count(html: &[u8]) -> usize {
     words
 }
 
-/// True if `s` is shaped like an ISBN-10 or ISBN-13 (hyphens/spaces ignored).
-/// ponytail: shape check, not checksum — enough to reject the uuid/urn values
-/// that fill most epub `dc:identifier`s. Add a checksum if false matches show up.
 /// Series position from untrusted metadata: drop inf/NaN/absurd values.
 fn parse_index(s: &str) -> Option<f64> {
     s.trim().parse::<f64>().ok().filter(|n| (0.0..=100_000.0).contains(n))
 }
 
+/// True if `s` is shaped like an ISBN-10 or ISBN-13 (hyphens/spaces ignored).
+/// ponytail: shape check, not checksum — enough to reject the uuid/urn values
+/// that fill most epub `dc:identifier`s. Add a checksum if false matches show up.
 fn looks_like_isbn(s: &str) -> bool {
     let d: String = s.chars().filter(|c| !c.is_whitespace() && *c != '-').collect();
     // Byte slicing below panics on a multibyte char; real ISBNs are ASCII.
@@ -378,7 +378,7 @@ fn cover_ext(bytes: &[u8]) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::{isbn_from, looks_like_isbn, word_count};
+    use super::{isbn_from, looks_like_isbn, parse_index, word_count};
 
     #[test]
     fn isbn_extracted_from_identifier_forms() {
