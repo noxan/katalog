@@ -82,14 +82,20 @@ struct ContentView: View {
             ordered = grouping.sorted(store.books, by: sortOrder)
         }
         .dropDestination(for: URL.self) { urls, _ in
-            let epubs = store.epubURLs(from: urls)
-            Task { prompts = await store.importBatch(epubs) }
-            return !epubs.isEmpty
+            // Enumerate off-main: big folders would freeze the UI.
+            Task {
+                let epubs = await Task.detached { [store] in store.epubURLs(from: urls) }.value
+                prompts = await store.importBatch(epubs)
+            }
+            return !urls.isEmpty
         }
         // Files opened via Finder "Open With" (default-app handler). onOpenURL
         // fires once per URL; append so a multi-file open keeps every prompt.
         .onOpenURL { url in
-            Task { prompts += await store.importBatch(store.epubURLs(from: [url])) }
+            Task {
+                let epubs = await Task.detached { [store] in store.epubURLs(from: [url]) }.value
+                prompts += await store.importBatch(epubs)
+            }
         }
         .navigationTitle(reviewing ? "Review" : "Katalog")
         // Book commands are disabled while no detail/editor is active. This is
@@ -137,7 +143,10 @@ struct ContentView: View {
         .fileImporter(isPresented: $importing, allowedContentTypes: [epubType, .folder],
                       allowsMultipleSelection: true) { result in
             if case .success(let urls) = result {
-                Task { prompts = await store.importBatch(store.epubURLs(from: urls)) }
+                Task {
+                    let epubs = await Task.detached { [store] in store.epubURLs(from: urls) }.value
+                    prompts = await store.importBatch(epubs)
+                }
             }
         }
         .sheet(item: $sheet) { route in
