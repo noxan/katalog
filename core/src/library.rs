@@ -868,6 +868,34 @@ fn open_lock_file(db_path: &str) -> Result<fs::File, KatalogError> {
         .open(dir.join("library.lock"))?)
 }
 
+impl Library {
+    /// Open a library another process created, with no side effects: nothing is
+    /// created, migrated or normalized, and the books folder comes from `meta`.
+    // ponytail: books_dir is read once per open, not under the write lock; if the user moves the library folder mid-call the file is simply treated as unmanaged and not reorganized.
+    pub fn open_existing(db_path: &str) -> Result<Arc<Self>, KatalogError> {
+        if !Path::new(db_path).is_file() {
+            return Err(KatalogError::Message("library database not found".into()));
+        }
+        let stale = || KatalogError::Message("Open the current version of Katalog once, then try again.".into());
+        let conn = Connection::open_with_flags(db_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        let books_dir: String = conn
+            .query_row("SELECT value FROM meta WHERE key = 'books_dir'", [], |r| r.get(0))
+            .map_err(|e| match e {
+                rusqlite::Error::QueryReturnedNoRows => stale(),
+                rusqlite::Error::SqliteFailure(_, Some(m)) if m.contains("no such table") => stale(),
+                e => e.into(),
+            })?;
+        let covers_dir = Path::new(db_path).parent().unwrap_or(Path::new(".")).join("Covers");
+        Ok(Arc::new(Library {
+            conn: Mutex::new(conn),
+            write: Mutex::new(()),
+            lock_file: open_lock_file(db_path)?,
+            books_dir: PathBuf::from(books_dir),
+            covers_dir,
+        }))
+    }
+}
+
 const SELECT: &str = "SELECT id, title, authors, series, cover_path, file_path, \
      format, isbn, language, publisher, description, added_at, series_index, COALESCE(page_count, 0) FROM books";
 
