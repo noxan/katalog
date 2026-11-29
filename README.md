@@ -28,9 +28,8 @@ dev builds behave like shipped ones. That moves the library index into
 `~/Library/Containers/org.stromer.katalog`; `make bundle ENTITLEMENTS=` opts
 out.
 
-`make release` produces a signed, notarized, stapled `dist/Katalog-<version>.dmg`
-for a GitHub release. It authenticates through the `katalog-notary` keychain
-profile, which already exists on the dev machine. To recreate it elsewhere:
+`make dmg` produces a signed, notarized, stapled `dist/Katalog-<version>.dmg`.
+It authenticates through the `katalog-notary` keychain profile, which already exists on the dev machine. To recreate it elsewhere:
 
 ```sh
 xcrun notarytool store-credentials katalog-notary \
@@ -42,10 +41,12 @@ Key ID and issuer UUID both come from App Store Connect → Users and Access →
 Integrations. Keep the `.p8` outside the repo and mode 600 — Apple serves it
 exactly once, and it signs on your behalf.
 
-Run `make publish` to choose the next patch, minor, or major version; use
-`make publish BUMP=patch` to skip version selection, or
-`make publish VERSION=0.2.0` for an exact version. It updates the plist, builds,
-notarizes, commits, tags, and publishes the DMG. Builds are arm64 only.
+Run `make release` on a clean, pushed `main`. `claude -p` reads the commits
+since the last tag, picks the semver bump and writes the notes; after you
+confirm, it bumps the plist, builds and notarizes the DMG, prepends
+`CHANGELOG.md`, commits, tags, pushes and publishes the GitHub release.
+`BUMP=patch` or `VERSION=0.2.0` overrides the bump; `AI="codex exec"` swaps the
+model. Builds are arm64 only.
 
 ## Test the core
 
