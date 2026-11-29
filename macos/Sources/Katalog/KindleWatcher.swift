@@ -50,11 +50,15 @@ final class KindleWatcher: NSObject, ObservableObject {
     @Published private(set) var deviceKeys: Set<String> = []
     /// True while the background key-scan of a connected device is in flight.
     @Published private(set) var scanning = false
-    /// Completed and total files in the current scan. Keys are published as
-    /// each file completes, so matches appear before this reaches the total.
+    /// Completed and total files in the current scan. Keys are published in
+    /// batches (every ~50 files or ~0.3 s), so matches appear before this
+    /// reaches the total.
     @Published private(set) var scanProgress: (done: Int, total: Int) = (0, 0)
     /// A new scan invalidates callbacks from an older mount notification.
     private var scanGeneration = UUID()
+    /// Keys removed from the device since the current scan began (main only).
+    /// A later batch of that scan may still carry them from a stale parse.
+    private var removedThisScan: Set<String> = []
     /// In-flight send/remove operations. Owned here (not by the book detail
     /// view) so they keep running — and stay visible in the status bar — after
     /// the detail page closes. This small array is the whole "job system": a
@@ -117,6 +121,7 @@ final class KindleWatcher: NSObject, ObservableObject {
         // mount instance. Always discover and scan through the fresh mount URL.
         devices = vols.filter(isKindle).map(Device.init(volume:))
         scanGeneration = UUID()
+        removedThisScan = []
         let generation = scanGeneration
         Self.log.info("rescan: mounted=\(vols.count) kindles=\(self.devices.count)")
         guard !devices.isEmpty else {
@@ -147,16 +152,17 @@ final class KindleWatcher: NSObject, ObservableObject {
             var done = 0
             var pending = Set<String>()
             var sinceFlush = 0
-            // Coalesce main-queue hops: one per ~50 files, plus a final flush.
+            var lastFlush = Date()
+            // Coalesce main-queue hops: one per ~50 files or ~0.3 s, plus a final flush.
             func flush() {
                 let batch = pending, currentDone = done
-                pending = []; sinceFlush = 0
+                pending = []; sinceFlush = 0; lastFlush = Date()
                 DispatchQueue.main.async { [weak self] in
                     guard let self, self.scanGeneration == generation else {
                         Self.log.info("scan result ignored as stale")
                         return
                     }
-                    self.deviceKeys.formUnion(batch)
+                    self.deviceKeys.formUnion(batch.subtracting(self.removedThisScan))
                     self.scanProgress = (currentDone, total)
                     if currentDone == total {
                         self.scanning = false
@@ -169,7 +175,8 @@ final class KindleWatcher: NSObject, ObservableObject {
                     done += 1
                     sinceFlush += 1
                     pending.formUnion(keys)
-                    if sinceFlush >= 50 || done == total { flush() }
+                    if sinceFlush >= 50 || done == total
+                        || Date().timeIntervalSince(lastFlush) >= 0.3 { flush() }
                 }
             }
         }
@@ -509,7 +516,12 @@ final class KindleWatcher: NSObject, ObservableObject {
         // would need per-device key sets; mount/unmount rescan rebuilds the union.
         // Callers run this off the main thread (the scan is slow I/O), so hop back
         // to update the @Published set.
-        if !removedKeys.isEmpty { DispatchQueue.main.async { self.deviceKeys.subtract(keys) } }
+        if !removedKeys.isEmpty {
+            DispatchQueue.main.async {
+                self.removedThisScan.formUnion(keys)
+                self.deviceKeys.subtract(keys)
+            }
+        }
         else if skipped {
             throw NSError(domain: "Katalog", code: 1, userInfo: [NSLocalizedDescriptionKey:
                 "Found a book with this title on the device, but couldn't confirm it is the same book. Remove it in Finder."])
