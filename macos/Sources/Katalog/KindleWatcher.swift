@@ -194,7 +194,10 @@ final class KindleWatcher: NSObject, ObservableObject {
     private let indexLock = NSLock()
 
     private func loadIndex(_ dev: Device) -> [String: CacheEntry] {
-        (try? JSONDecoder().decode(
+        // A hostile or corrupt device index must not exhaust memory.
+        let size = (try? FileManager.default.attributesOfItem(atPath: indexURL(dev).path)[.size] as? Int) ?? 0
+        if size > 32 * 1024 * 1024 { return [:] }
+        return (try? JSONDecoder().decode(
             [String: CacheEntry].self, from: Data(contentsOf: indexURL(dev)))) ?? [:]
     }
 
