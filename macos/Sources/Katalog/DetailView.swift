@@ -66,6 +66,11 @@ struct DetailView: View {
                                 .transition(reduceMotion ? .opacity : .push(from: slideEdge))
                         }
                         .frame(width: size.width, height: size.height)
+                        // Depth: the card in focus floats above the grid and the peeking neighbors —
+                        // a hairline rim catches the light, a deep soft shadow lifts it.
+                        .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous)
+                            .strokeBorder(.white.opacity(0.12), lineWidth: 1))
+                        .shadow(color: .black.opacity(0.6), radius: 40, y: 24)
                         navButton(1).frame(width: Self.gutter)
                     }
                 }
@@ -646,7 +651,8 @@ struct DetailView: View {
             PeekCard(book: n, tint: neighborTints[n.id] ?? Self.neutralHero)
             .frame(width: size.width, height: size.height)
             .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
-            .shadow(color: .black.opacity(0.35), radius: 30, y: 10)
+            .brightness(-0.12)   // recessed behind the card in focus
+            .shadow(color: .black.opacity(0.2), radius: 12, y: 4)
             .offset(x: CGFloat(delta) * (size.width + Self.peekGap + (shown || reduceMotion ? 0 : 40)))
             .opacity(shown ? 1 : 0)
             .animation(reduceMotion ? .easeInOut(duration: 0.2) : .spring(duration: 0.35), value: shown)
