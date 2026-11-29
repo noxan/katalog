@@ -725,7 +725,8 @@ struct CoverImage: View {
     var body: some View {
         // Read the cache in body so a re-render of an already-decoded cover
         // draws immediately instead of flashing the placeholder.
-        let image = decoded ?? cacheKey.flatMap { coverCache.object(forKey: $0) }
+        // Cache first: `decoded` may still hold the previous path's image when a view is reused.
+        let image = cacheKey.flatMap { coverCache.object(forKey: $0) } ?? decoded
         Group {
             if let image {
                 Image(nsImage: image).resizable().aspectRatio(contentMode: .fill).clipped()
@@ -734,6 +735,7 @@ struct CoverImage: View {
             }
         }
         .task(id: cacheKey) {
+            decoded = nil   // never show the previous path's cover while this one decodes
             guard let path, let key = cacheKey, coverCache.object(forKey: key) == nil else { return }
             let size = maxPixel
             let image = await Task.detached(priority: .userInitiated) {
