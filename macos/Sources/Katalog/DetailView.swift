@@ -160,6 +160,23 @@ struct DetailView: View {
         .animation(reduceMotion ? nil : .smooth(duration: 0.2), value: draft == nil)
         .offset(y: swipedAway ? -160 : 0)
         .opacity(swipedAway ? 0 : 1)
+        .onChange(of: store.books) { syncWithStore() }
+        .onChange(of: draft == nil) { syncWithStore() }   // catch up on what changed while editing
+    }
+
+    /// Follow the library when something else (the MCP server) edited this book.
+    /// Compares fields, not the whole struct: the page-count cache rewrites the
+    /// row too and must not reassign. Never touches the book under an open draft.
+    private func syncWithStore() {
+        guard draft == nil else { return }
+        guard let fresh = store.books.first(where: { $0.id == book.id }) else { onClose(); return }
+        if fresh.title != book.title || fresh.authors != book.authors || fresh.series != book.series
+            || fresh.seriesIndex != book.seriesIndex || fresh.publisher != book.publisher
+            || fresh.isbn != book.isbn || fresh.language != book.language
+            || fresh.description != book.description || fresh.coverPath != book.coverPath
+            || fresh.filePath != book.filePath {
+            book = fresh
+        }
     }
 
     /// Hidden buttons carry the keyboard shortcuts: arrows step in read mode
