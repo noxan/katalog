@@ -335,24 +335,66 @@ fn series_names(books: &[Book]) -> Vec<ReviewSuggestion> {
         .collect()
 }
 
-/// Split "Hyperion 01 - Hyperion", "Hyperion 2: The Fall of Hyperion" or
-/// "Author - Series 01 - Title" into (series, number, title).
-fn split_series_title(title: &str) -> Option<(String, f64, String)> {
+/// Words dropped from the end of a parsed series name: they count a book.
+const NAME_TAIL_WORDS: &[&str] =
+    &["book", "vol", "volume", "band", "bd", "tome", "tomo", "deel", "libro", "livre", "no", "nr", "#"];
+
+/// A series name as parsed in front of a number: without the trailing
+/// `,.;:` and the volume word that counted the book ("Sandman Vol.").
+/// Also says whether such a word (not a lone `#`) was there.
+fn clean_name(name: &str) -> (&str, bool) {
+    let mut name = name.trim_end_matches(|c: char| c.is_whitespace() || ",.;:".contains(c));
+    let mut counted = false;
+    while let Some((head, last)) = name.rsplit_once(char::is_whitespace) {
+        let last = last.trim_end_matches('.').to_lowercase();
+        if !NAME_TAIL_WORDS.contains(&last.as_str()) {
+            break;
+        }
+        counted |= last != "#";
+        name = head.trim_end_matches(|c: char| c.is_whitespace() || ",.;:-–—".contains(c));
+    }
+    (name, counted)
+}
+
+/// A parsed series, number and title, and whether the shape is weak enough
+/// ("Apollo 13: …", "Rule #1") to need the library's backing.
+struct Split {
+    name: String,
+    index: f64,
+    title: String,
+    weak: bool,
+}
+
+/// Split "Hyperion 01 - Hyperion", "Hyperion 2: The Fall of Hyperion",
+/// "Author - Series 01 - Title" or "Série (Livre 1) - Titre".
+fn split_series_title(title: &str) -> Option<Split> {
     let mut seps: Vec<(usize, &str)> =
         [" - ", ": "].iter().flat_map(|sep| title.match_indices(sep)).collect();
     seps.sort();
     seps.into_iter().find_map(|(at, sep)| {
         let rest = title[at + sep.len()..].trim();
-        let (name, number) = title[..at].trim_end().rsplit_once(char::is_whitespace)?;
+        let head = title[..at].trim_end();
+        // "Série (Livre 1)": the number sits in a bracket after the name.
+        let bracketed = trailing_group(head).and_then(|(before, inner)| {
+            let (word, number) = inner.trim().rsplit_once(char::is_whitespace)?;
+            let counts = NAME_TAIL_WORDS.contains(&word.trim_end_matches('.').to_lowercase().as_str());
+            (counts && !before.is_empty()).then_some((before, number))
+        });
+        let (name, number) = match bracketed {
+            Some(found) => found,
+            None => head.rsplit_once(char::is_whitespace)?,
+        };
         let number = number.trim_start_matches('#');
         // Two digits at most: "Fahrenheit 451: …" is not book 451 of a series.
         if rest.is_empty() || number.is_empty() || number.len() > 2 {
             return None;
         }
         let index: u32 = number.parse().ok()?;
-        // Drop a leading "Author - ".
+        // Drop a volume word, then a leading "Author - ".
+        let (name, counted) = clean_name(name);
         let name = name.rsplit(" - ").next().unwrap_or(name).trim();
-        (!name.is_empty()).then(|| (name.to_string(), f64::from(index), rest.to_string()))
+        let weak = bracketed.is_none() && !counted && !(number.len() == 2 && number.starts_with('0'));
+        (!name.is_empty()).then(|| Split { name: name.to_string(), index: f64::from(index), title: rest.to_string(), weak })
     })
 }
 
@@ -373,6 +415,8 @@ struct InTitle {
     index: Option<f64>,
     /// `None`: the title is the series name and number, and stays.
     title: Option<String>,
+    /// A bare or `#` number: only a series when the library backs it.
+    weak: bool,
 }
 
 fn is_omnibus(text: &str) -> bool {
@@ -385,13 +429,14 @@ fn valid_series_name(name: &str) -> bool {
     let words = words(name);
     let only_volume = words.iter().all(|w| VOLUME_WORDS.contains(&w.as_str()) || NOT_NAMES.contains(&w.as_str()));
     !words.is_empty() && !only_volume && words.last().is_some_and(|w| w != "of")
-        && !is_omnibus(name) && !is_junk_series(name, &[])
+        && !name.contains('#') && !is_omnibus(name) && !is_junk_series(name, &[])
 }
 
 /// Split a trailing number off "Series Book 3", "Series, #3" or "第3巻": the
 /// number needs a `#` or a volume word, or is a bare one when `bare` ("Series 3"
-/// inside parentheses; "Fahrenheit 451" is not volume 451).
-fn split_volume(text: &str, bare: bool) -> Option<(String, f64)> {
+/// inside parentheses; "Fahrenheit 451" is not volume 451). The last value
+/// says the number had only a `#`, no volume word.
+fn split_volume(text: &str, bare: bool) -> Option<(String, f64, bool)> {
     let text: String = text
         .chars()
         .map(|c| match c {
@@ -400,6 +445,7 @@ fn split_volume(text: &str, bare: bool) -> Option<(String, f64)> {
         })
         .collect();
     let text = text.trim_end();
+    let mut hashed = false;
     let (head, num, limit) = if let Some(body) = text.strip_suffix(['巻', '卷']) {
         let (head, num) = body.split_at(body.trim_end_matches(|c: char| c.is_ascii_digit()).len());
         (head.strip_suffix('第')?, num, 4)
@@ -407,6 +453,7 @@ fn split_volume(text: &str, bare: bool) -> Option<(String, f64)> {
         let (head, tok) = text.rsplit_once(char::is_whitespace)?;
         let (rest, prev) = head.trim_end().rsplit_once(char::is_whitespace).unwrap_or(("", head));
         if let Some(num) = tok.strip_prefix('#') {
+            hashed = true;
             (head, num, 4)
         } else if VOLUME_WORDS.contains(&prev.trim_end_matches('.').to_lowercase().as_str()) {
             (rest, tok, 4)
@@ -422,7 +469,8 @@ fn split_volume(text: &str, bare: bool) -> Option<(String, f64)> {
         return None;
     }
     let name = head.trim_end_matches(|c: char| c.is_whitespace() || ",:;-–—(".contains(c));
-    valid_series_name(name).then_some((name.to_string(), num.parse().ok()?))
+    let name = clean_name(name).0;
+    valid_series_name(name).then_some((name.to_string(), num.parse().ok()?, hashed))
 }
 
 /// "Title (Series, #3)" → the text before and inside a trailing bracket pair.
@@ -457,15 +505,28 @@ fn parse_series_title(book: &Book, library: &BTreeMap<String, BTreeMap<&str, Vec
     let known = |name: &str| {
         library.get(&series_key(name)).filter(|names| names.keys().all(|n| !is_junk_series(n, &[])))
     };
-    if let Some((name, index, rest)) = split_series_title(title).filter(|(n, ..)| valid_series_name(n)) {
-        return Some(InTitle { name, index: Some(index), title: Some(rest) });
+    if let Some(Split { name, index, title: rest, weak }) =
+        split_series_title(title).filter(|s| valid_series_name(&s.name))
+    {
+        return Some(InTitle { name, index: Some(index), title: Some(rest), weak });
     }
     if let Some((head, inner)) = trailing_group(title).filter(|(h, i)| !h.is_empty() && !is_omnibus(i)) {
-        if let Some((name, index)) = split_volume(inner, true) {
-            return Some(InTitle { name, index: Some(index), title: Some(head.into()) });
+        // "(Discworld, #8; City Watch, #1)": the first series is the main one.
+        let inner = inner.split(';').next().unwrap_or(inner);
+        if let Some((name, index, _)) = split_volume(inner, true) {
+            // "(Discworld Novel 1)": the name is the series.
+            let (words, last) = name.rsplit_once(' ').unwrap_or(("", &name));
+            let name = if !words.is_empty() && ["novel", "roman"].contains(&last.to_lowercase().as_str()) {
+                words.trim_end().to_string()
+            } else {
+                name
+            };
+            if valid_series_name(&name) {
+                return Some(InTitle { name, index: Some(index), title: Some(head.into()), weak: false });
+            }
         }
         if known(inner).is_some() && !has_series(book) {
-            return Some(InTitle { name: inner.trim().into(), index: None, title: Some(head.into()) });
+            return Some(InTitle { name: inner.trim().into(), index: None, title: Some(head.into()), weak: false });
         }
     }
     let mine: Vec<String> = book.authors.iter().map(|a| author_key(a)).filter(|k| !k.is_empty()).collect();
@@ -493,19 +554,39 @@ fn parse_series_title(book: &Book, library: &BTreeMap<String, BTreeMap<&str, Vec
                 })
                 .max_by_key(|(_, w)| w.len());
             if let (Some((name, _)), false) = (best, head.is_empty() || is_omnibus(tail)) {
-                return Some(InTitle { name: name.clone(), index: None, title: Some(head.into()) });
+                return Some(InTitle { name: name.clone(), index: None, title: Some(head.into()), weak: false });
             }
         }
     }
-    split_volume(title, false).map(|(name, index)| InTitle { name, index: Some(index), title: None })
+    if let Some((name, index, hashed)) = split_volume(title, false) {
+        return Some(InTitle { name, index: Some(index), title: None, weak: hashed });
+    }
+    // "Series, Vol. 1 (1)": the same number again in a bracket.
+    let (head, inner) = trailing_group(title)?;
+    let (name, index, _) = split_volume(head, false)?;
+    (inner.trim().parse::<f64>().ok() == Some(index))
+        .then_some(InTitle { name, index: Some(index), title: None, weak: false })
 }
 
 fn series_in_titles(books: &[Book], taken: &[i64]) -> Vec<ReviewSuggestion> {
     let library = series_by_key(books);
+    let parsed: Vec<_> = books
+        .iter()
+        .filter(|b| !taken.contains(&b.id))
+        .filter_map(|b| parse_series_title(b, &library).map(|p| (b, p)))
+        .collect();
+    let mut seen: BTreeMap<String, usize> = BTreeMap::new();
+    for (_, p) in &parsed {
+        *seen.entry(series_key(&p.name)).or_default() += 1;
+    }
     let mut groups: BTreeMap<String, (String, Vec<ReviewItem>, Vec<&Book>)> = BTreeMap::new();
-    for book in books.iter().filter(|b| !taken.contains(&b.id)) {
-        let Some(InTitle { name, index, title }) = parse_series_title(book, &library) else { continue };
+    for (book, InTitle { name, index, title, weak }) in parsed {
         let key = series_key(&name);
+        // "Apollo 13: …" is a series only with company: the library has the
+        // series already, or another book parses to it.
+        if weak && !library.contains_key(&key) && seen[&key] < 2 {
+            continue;
+        }
         // A kept title has nothing left to change once the series is recorded.
         // Nor when it has another series and a number: nothing to add there.
         let numbered = book.series_index.is_some()
@@ -802,11 +883,11 @@ mod tests {
     #[test]
     fn finds_series_in_titles_and_prefers_the_series_already_set() {
         assert_eq!(
-            split_series_title("Culture #06 - Look to Windward"),
+            split_series_title("Culture #06 - Look to Windward").map(|s| (s.name, s.index, s.title)),
             Some(("Culture".into(), 6.0, "Look to Windward".into()))
         );
         assert_eq!(
-            split_series_title("Jemisin, N. K. - The Broken Earth 01 - The Fifth Season"),
+            split_series_title("Jemisin, N. K. - The Broken Earth 01 - The Fifth Season").map(|s| (s.name, s.index, s.title)),
             Some(("The Broken Earth".into(), 1.0, "The Fifth Season".into()))
         );
         for plain in [
@@ -815,7 +896,7 @@ mod tests {
             "2001: A Space Odyssey",
             "Atomic Habits: Tiny Changes, Remarkable Results",
         ] {
-            assert_eq!(split_series_title(plain), None, "{plain}");
+            assert!(split_series_title(plain).is_none(), "{plain}");
         }
 
         let books = [
@@ -884,6 +965,113 @@ mod tests {
         ] {
             assert_eq!(parsed(plain, &shelf), None, "{plain}");
         }
+    }
+
+    /// What the series-in-title card says for `title` on a shelf of `extra`.
+    fn read(title: &str, extra: &[Book]) -> Option<(String, Option<f64>, Option<String>)> {
+        let mut books = vec![
+            book(1, "Dune", &["Frank Herbert"], Some("Dune Chronicles")),
+            book(2, "Emma", &["Jane Austen"], Some("Penguin Classics")),
+        ];
+        books.extend_from_slice(extra);
+        books.push(book(99, title, &["Frank Herbert"], None));
+        let card = of(ReviewKind::SeriesInTitle, &books)
+            .into_iter()
+            .find(|c| c.items.iter().any(|i| i.book_id == 99))?;
+        let item = card.items.iter().find(|i| i.book_id == 99)?;
+        Some((card.options.last()?.clone(), item.new_index, item.new_title.clone()))
+    }
+
+    #[test]
+    fn regression_corpus_of_real_world_titles() {
+        let some = |name: &str, index: f64, title: Option<&str>| {
+            Some((name.to_string(), Some(index), title.map(str::to_string)))
+        };
+        for (title, want) in [
+            ("The Fifth Season (The Broken Earth, #1)", some("The Broken Earth", 1.0, Some("The Fifth Season"))),
+            ("Words of Radiance (The Stormlight Archive #2)", some("The Stormlight Archive", 2.0, Some("Words of Radiance"))),
+            ("Guards! Guards! (Discworld, #8; City Watch, #1)", some("Discworld", 8.0, Some("Guards! Guards!"))),
+            ("The Colour of Magic (Discworld Novel 1)", some("Discworld", 1.0, Some("The Colour of Magic"))),
+            ("Dune Messiah (Dune Chronicles Book 2)", some("Dune Chronicles", 2.0, Some("Dune Messiah"))),
+            ("A Court of Thorns and Roses (A Court of Thorns and Roses, 1)",
+                some("A Court of Thorns and Roses", 1.0, Some("A Court of Thorns and Roses"))),
+            ("Killing Floor (Jack Reacher, Book 1)", some("Jack Reacher", 1.0, Some("Killing Floor"))),
+            ("Anne of Green Gables (Anne of Green Gables, No. 1)",
+                some("Anne of Green Gables", 1.0, Some("Anne of Green Gables"))),
+            ("Culture 03 - Look to Windward", some("Culture", 3.0, Some("Look to Windward"))),
+            ("Terry Pratchett - Discworld 02 - The Light Fantastic", some("Discworld", 2.0, Some("The Light Fantastic"))),
+            ("Nancy Drew 01: The Secret of the Old Clock", some("Nancy Drew", 1.0, Some("The Secret of the Old Clock"))),
+            ("Sandman Vol. 1: Preludes & Nocturnes", some("Sandman", 1.0, Some("Preludes & Nocturnes"))),
+            ("One Piece, Vol. 1: Romance Dawn", some("One Piece", 1.0, Some("Romance Dawn"))),
+            ("The Art of Computer Programming, Volume 1: Fundamental Algorithms",
+                some("The Art of Computer Programming", 1.0, Some("Fundamental Algorithms"))),
+            ("Perry Rhodan Neo Band 1: Sternenstaub", some("Perry Rhodan Neo", 1.0, Some("Sternenstaub"))),
+            ("Der Herr der Ringe. Bd. 1 - Die Gefährten", some("Der Herr der Ringe", 1.0, Some("Die Gefährten"))),
+            ("À la recherche du temps perdu, tome 1 : Du côté de chez Swann",
+                some("À la recherche du temps perdu", 1.0, Some("Du côté de chez Swann"))),
+            ("Astérix - Tome 1 - Astérix le Gaulois", some("Astérix", 1.0, Some("Astérix le Gaulois"))),
+            ("La Passe-miroir (Livre 1) - Les Fiancés de l'hiver", some("La Passe-miroir", 1.0, Some("Les Fiancés de l'hiver"))),
+            ("Chainsaw Man, Vol. 1 (1)", some("Chainsaw Man", 1.0, None)),
+            ("Saga, Volume 2", some("Saga", 2.0, None)),
+            ("Attack on Titan Vol. 1", some("Attack on Titan", 1.0, None)),
+            ("Naruto, Vol. 01", some("Naruto", 1.0, None)),
+            ("Feynman Lectures on Physics Vol 2", some("Feynman Lectures on Physics", 2.0, None)),
+            ("ワンピース第３巻", some("ワンピース", 3.0, None)),
+            ("Name Band 3", some("Name", 3.0, None)),
+            ("Chapterhouse: A Dune Chronicles Novel", Some(("Dune Chronicles".into(), None, Some("Chapterhouse".into())))),
+        ] {
+            assert_eq!(read(title, &[]), want, "{title}");
+        }
+        for plain in [
+            "Apollo 13: The Untold Story",
+            "Area 51: An Uncensored History",
+            "Windows 11: The Missing Manual",
+            "Python 3 - Das umfassende Handbuch",
+            "Psalm 23: A Commentary",
+            "World War 2: A History",
+            "Matthew 5: The Sermon on the Mount",
+            "Mission 66 - A History",
+            "Codename 47: Hitman",
+            "Rule #1",
+            "Rule #1: The Simple Strategy for Successful Investing",
+            "Tao Te Ching (Shambhala Pocket Library 12)",
+            "Beowulf (Norton Critical Edition 3)",
+            "Hamlet (Folger Shakespeare Library)",
+            "Meditations (Penguin Classics)",
+            "Tschick (German Edition)",
+            "Fahrenheit 451",
+            "1984",
+            "2001: A Space Odyssey",
+            "Catch-22",
+            "The 4-Hour Workweek",
+            "12 Rules for Life: An Antidote to Chaos",
+            "Project Hail Mary: A Novel",
+            "The Expanse Box Set: Books 1-3",
+            "Harry Potter: The Complete Collection (1-7)",
+            "Fullmetal Alchemist, Vol. 1-3 (3-in-1 Edition)",
+            "Book 1 - Intro",
+            "Volume 3: Return",
+            "Title (Part 2)",
+            "Foundation Trilogy (Foundation 1-3)",
+        ] {
+            assert_eq!(read(plain, &[]), None, "{plain}");
+        }
+    }
+
+    #[test]
+    fn a_bare_number_in_a_title_needs_company() {
+        let shelf = [book(5, "Hyperion", &["Dan Simmons"], Some("Hyperion"))];
+        let more = [book(5, "Apollo 11: One Giant Leap", &["Frank Herbert"], None)];
+        // The series is in the library.
+        assert_eq!(read("Hyperion 2: The Fall of Hyperion", &shelf).map(|r| r.1), Some(Some(2.0)));
+        // A second book parses to the same series.
+        assert!(read("Apollo 13: The Untold Story", &more).is_some());
+        // A zero-padded number is a series number by itself.
+        assert!(read("Apollo 01 - The Untold Story", &[]).is_some());
+        // As is a `#` once another book backs it.
+        let rules = [book(5, "Goosebumps #2: Monster Blood", &["Frank Herbert"], None)];
+        assert_eq!(read("Goosebumps #1: Welcome to Dead House", &rules).map(|r| r.0), Some("Goosebumps".into()));
+        assert_eq!(read("Goosebumps #1: Welcome to Dead House", &[]), None);
     }
 
     #[test]
