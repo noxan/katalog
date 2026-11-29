@@ -20,8 +20,10 @@ struct ReviewToggle: View {
                 }
         }
         .help(open > 0 ? "Review \(open) suggestion\(open == 1 ? "" : "s")" : "Review library")
-        .task(id: store.books) {
-            // Debounce import chunks; the final books change refreshes once.
+        // Keyed on idleness too: an import's last chunk may leave `books`
+        // unchanged, and the refresh skipped mid-import must still run.
+        .task(id: [AnyHashable(store.books), AnyHashable(store.activeImports == 0)]) {
+            // Debounce import chunks.
             try? await Task.sleep(for: .milliseconds(500))
             guard !Task.isCancelled, store.activeImports == 0 else { return }
             await model.refresh(from: store)
