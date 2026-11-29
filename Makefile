@@ -32,6 +32,9 @@ CODESIGN_FLAGS ?=
 
 # Assemble a real Katalog.app (self-contained: core links statically) and
 # register it with LaunchServices so it shows up as an .epub handler.
+# The MCP helper (built by `core`) ships beside the app executable. It is signed
+# first and without entitlements: a sandboxed helper launched by another app
+# would get its own empty container instead of reaching the library.
 # Then: right-click any .epub → Open With → Katalog → Change All… to default it.
 bundle: app
 	rm -rf dist/Katalog.app
@@ -39,6 +42,8 @@ bundle: app
 	cp macos/Info.plist dist/Katalog.app/Contents/Info.plist
 	cp macos/.build/$(CONFIG)/Katalog dist/Katalog.app/Contents/MacOS/Katalog
 	macos/build-icon.sh macos/icon.svg dist/Katalog.app/Contents/Resources/AppIcon.icns
+	cp target/release/katalog-mcp dist/Katalog.app/Contents/MacOS/katalog-mcp
+	codesign --force --sign "$(SIGN)" $(CODESIGN_FLAGS) --identifier org.stromer.katalog.mcp dist/Katalog.app/Contents/MacOS/katalog-mcp
 	codesign --force --sign "$(SIGN)" $(CODESIGN_FLAGS) $(if $(ENTITLEMENTS),--entitlements $(ENTITLEMENTS)) dist/Katalog.app
 	/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$(PWD)/dist/Katalog.app"
 	@echo "Built dist/Katalog.app — set default via Finder Get Info → Open With → Change All."
