@@ -242,7 +242,10 @@ impl Library {
         let mut touched = 0;
         for (id, path, isbn, pages) in rows {
             let path = Path::new(&path);
-            // The lock is not held while parsing, so the UI stays responsive.
+            // Parse and update under the write lock so a user edit can't land
+            // in between and be overwritten. Per row, so the UI (reads, edits)
+            // only ever waits for one parse.
+            let _w = self.write_lock();
             let parsed = if pages == 0 { epub::parse(path) } else { epub::parse_metadata(path) };
             let Ok(meta) = parsed else { continue };
             // Only repair a stored non-ISBN (old rows hold the package uuid).
@@ -251,7 +254,6 @@ impl Library {
                 Some(old) => epub::isbn_from(old).or(meta.isbn),
                 None => isbn.clone(),
             };
-            let _w = self.write_lock();
             touched += self.lock().execute(
                 "UPDATE books SET
                     backfill_pending = 0,
