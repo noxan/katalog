@@ -32,7 +32,20 @@ struct EditView: View {
     @State private var showingSearch = false
     @FocusState private var focus: Field?
 
+    @State private var proposed: [Proposed] = []   // fetched fields awaiting the user's pick
+    @State private var showingProposal = false
     @State private var known: [Field: [String]] = [:]   // distinct library values per field, for suggestions
+
+    /// One field an online result would change; `apply` writes it into the form.
+    struct Proposed: Identifiable {
+        let id = UUID()
+        let label: String
+        var from = ""
+        var to = ""
+        var cover: Data?
+        var on = true
+        let apply: () -> Void
+    }
 
     enum Field: Hashable { case author, title, series, publisher, isbn, language, description }
     private let initialFocus: Field?
@@ -105,6 +118,48 @@ struct EditView: View {
                 Task { await apply(result) }
             }
         }
+        .sheet(isPresented: $showingProposal) { proposalSheet }
+    }
+
+    /// Per-field preview of an online result: tick what to keep, then Apply.
+    private var proposalSheet: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Apply Online Result").font(.title3).fontWeight(.semibold)
+            if proposed.isEmpty {
+                Text("Nothing new to apply.").foregroundStyle(Theme.subtle)
+            }
+            ForEach($proposed) { $row in
+                Toggle(isOn: $row.on) {
+                    HStack(alignment: .top, spacing: 10) {
+                        Text(row.label).foregroundStyle(Theme.subtle).frame(width: 80, alignment: .leading)
+                        if let cover = row.cover, let image = NSImage(data: cover) {
+                            Image(nsImage: image).resizable().aspectRatio(contentMode: .fit)
+                                .frame(height: 60).clipShape(RoundedRectangle(cornerRadius: 4))
+                        } else {
+                            VStack(alignment: .leading, spacing: 2) {
+                                if !row.from.isEmpty {
+                                    Text(row.from).foregroundStyle(Theme.subtle).strikethrough().lineLimit(2)
+                                }
+                                Text(row.to).lineLimit(4)
+                            }
+                        }
+                    }
+                }
+            }
+            HStack {
+                Spacer()
+                Button("Cancel") { showingProposal = false }.keyboardShortcut(.cancelAction)
+                Button("Apply") {
+                    proposed.filter(\.on).forEach { $0.apply() }
+                    showingProposal = false
+                }
+                .keyboardShortcut(.defaultAction)
+                .buttonStyle(.borderedProminent)
+                .disabled(!proposed.contains(where: \.on))
+            }
+        }
+        .padding(Theme.spacing * 1.4)
+        .frame(width: 460)
     }
 
     /// Non-empty, trimmed author rows.
@@ -284,13 +339,9 @@ struct EditView: View {
 
     // MARK: Online lookup
 
-    /// Apply a result picked in the search sheet. Only non-empty fields
-    /// overwrite, so nothing the user typed is lost when the source lacks a value.
+    /// Fetch the picked result, then offer each differing field in a preview.
+    /// Empty or unchanged values are skipped, so nothing the user typed is lost.
     private func apply(_ meta: FetchedMetadata) async {
-        if let t = meta.title { title = t }
-        if !meta.authors.isEmpty { authors = meta.authors }
-        if let p = meta.publisher { publisher = p }
-        if let i = meta.isbn { isbn = i }
         fetching = true
         defer { fetching = false }
 
@@ -298,12 +349,31 @@ struct EditView: View {
         // endpoints — fetch them concurrently.
         async let desc = resolvedDescription(meta)
         async let cover = coverBytes(meta)
-        if let d = await desc { descriptionText = d }
-        do {
-            if let data = try await cover { setCover(data) }
-        } catch {
+        let newDesc = await desc
+        var newCover: Data?
+        do { newCover = try await cover } catch {
             self.error = "Couldn't download cover: \(error.localizedDescription)"
         }
+
+        var rows: [Proposed] = []
+        func text(_ label: String, _ new: String?, _ current: String, _ set: @escaping (String) -> Void) {
+            guard let new, !new.isEmpty, new != current else { return }
+            rows.append(Proposed(label: label, from: current, to: new) { set(new) })
+        }
+        text("Title", meta.title, title) { title = $0 }
+        if !meta.authors.isEmpty, meta.authors != parsedAuthors {
+            let authors = meta.authors
+            rows.append(Proposed(label: "Authors", from: parsedAuthors.joined(separator: ", "),
+                                 to: authors.joined(separator: ", ")) { self.authors = authors })
+        }
+        text("Publisher", meta.publisher, publisher) { publisher = $0 }
+        text("ISBN", meta.isbn, isbn) { isbn = $0 }
+        text("Description", newDesc, descriptionText) { descriptionText = $0 }
+        if let data = newCover, data != coverData {
+            rows.append(Proposed(label: "Cover", cover: data) { setCover(data) })
+        }
+        proposed = rows
+        showingProposal = true
     }
 
     /// The description isn't in search results — fetch the work record on pick.
