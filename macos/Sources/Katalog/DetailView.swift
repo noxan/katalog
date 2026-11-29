@@ -150,8 +150,7 @@ struct DetailView: View {
         ScrollView {
             VStack(spacing: 0) {
                 hero
-                // Dark runs on past a short page, so the hero-colored top half of the fill never shows here.
-                lower.background { Theme.bg.padding(.bottom, -2000) }
+                lower
             }
         }
         // Swipe away: past the bottom, the trackpad's elastic overscroll first bounces; pulling
@@ -162,13 +161,7 @@ struct DetailView: View {
         } action: { _, overscroll in
             if overscroll > Self.swipeAwayDistance { swipeAway() }
         }
-        // Rubber-band fill: pulling down past the top reveals more hero color, past the bottom more dark.
-        .background {
-            VStack(spacing: 0) {
-                heroTint.mix(with: .white, by: 0.12)
-                Theme.bg
-            }
-        }
+        .background(Theme.bg)
         .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
         // Depth: the card in focus floats above the grid and the peeking neighbors — a hairline
         // rim catches the light, a deep soft shadow lifts it. Both live on the card so they slide with it.
@@ -221,6 +214,10 @@ struct DetailView: View {
         .background(LinearGradient(colors: [heroTint.mix(with: .white, by: 0.12), heroTint],
                                    startPoint: .top, endPoint: .bottom)
             .animation(reduceMotion ? nil : .smooth(duration: 0.4), value: heroTint))
+        // Rubber-band: pulling down past the top shows more hero color, not the dark card fill.
+        .background(alignment: .top) {
+            heroTint.mix(with: .white, by: 0.12).frame(height: 2000).offset(y: -2000)
+        }
         .environment(\.colorScheme, .dark)
     }
 
