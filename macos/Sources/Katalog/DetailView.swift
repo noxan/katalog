@@ -18,6 +18,7 @@ struct DetailView: View {
     @State private var status: String?
     @State private var hoverSide = 0   // -1 left, 1 right, 0 none
     @State private var editing = false
+    @State private var dropTargeted = false
     @State private var expanded = false   // description shown in full
     @State private var editFocus: EditView.Field?
     @State private var confirmingRemoval = false
@@ -108,7 +109,34 @@ struct DetailView: View {
             .frame(width: Theme.coverWidth, height: Theme.coverHeight)
             .background(Theme.surface)
             .clipShape(RoundedRectangle(cornerRadius: Theme.radius))
+            .overlay(
+                RoundedRectangle(cornerRadius: Theme.radius)
+                    .strokeBorder(dropTargeted ? Theme.accent : .clear, lineWidth: 3)
+            )
             .shadow(color: .black.opacity(0.5), radius: 18, y: 12)
+            .dropDestination(for: URL.self) { urls, _ in
+                guard let url = urls.first, let data = try? Data(contentsOf: url),
+                      NSImage(data: data) != nil else { return false }
+                setCover(data)
+                return true
+            } isTargeted: { dropTargeted = $0 }
+    }
+
+    /// Replace the cover directly, keeping every other field as is.
+    private func setCover(_ data: Data) {
+        let current = book
+        let edit = BookEdit(title: current.title, authors: current.authors, series: current.series,
+                            seriesIndex: current.seriesIndex, publisher: current.publisher,
+                            isbn: current.isbn, language: current.language,
+                            description: current.description, cover: data, removeCover: false)
+        Task {
+            do {
+                let saved = try await store.update(current, edit)
+                if book.id == saved.id { book = saved }
+            } catch {
+                status = "Couldn't set cover: \(error.localizedDescription)"
+            }
+        }
     }
 
     // MARK: Right — title + aligned metadata
