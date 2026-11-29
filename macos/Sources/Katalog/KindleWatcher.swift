@@ -432,10 +432,13 @@ final class KindleWatcher: NSObject, ObservableObject {
         var skipped = false
         for file in bookFiles(in: device.documents) {
             let key = lpath(file, on: device)
-            // Match against cached keys — parsing every file here is what made
-            // remove slow (it re-read all books to find the one to delete). Fall
-            // back to a parse only for a file the index doesn't know yet.
-            let fileK = Set(index[key]?.keys ?? (try? fileKeys(path: file.path)) ?? [])
+            // The cache only nominates candidates (parsing every file made remove
+            // slow). A stale or forged entry must not delete a different book, so
+            // re-derive keys from the live file and apply the match rule to those.
+            let cached = Set(index[key]?.keys ?? [])
+            guard cached.isEmpty ? true : !cached.isDisjoint(with: keys) else { continue }
+            guard let live = try? fileKeys(path: file.path) else { continue }
+            let fileK = Set(live)
             guard !fileK.isDisjoint(with: keys) else { continue }
             let sharesISBN = fileK.intersection(keys).contains { $0.hasPrefix("isbn:") }
             if !sharesISBN && file.lastPathComponent != book.deviceFilename {
