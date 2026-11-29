@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.3.0 — 2026-11-29
+
+### Added
+- Edit metadata in place on the detail card, with suggestions for known authors, series, publishers and languages.
+- Preview online metadata field by field before applying it.
+- Confirmation before discarding unsaved edits.
+- Replace a cover by dropping an image on the detail view.
+- Click an author or series in the detail view to filter the library.
+- Missing fields appear as add placeholders.
+- Step through books while editing with Cmd-[ and Cmd-].
+- Swipe past the bottom of the detail card to close it.
+
+### Changed
+- Redesigned book detail: an in-window card over the blurred library with a cover-colored hero, key facts under the authors and an Information grid.
+- The card grows out of the clicked book, and switching books is a short fade in the direction of travel.
+- Long descriptions collapse behind More.
+- Authors show on one line, series as "Series #n", and languages by full name.
+- Switching to Review is instant.
+
+### Fixed
+- Added date now displays correctly.
+- Stale cover no longer shows after a book's cover changes.
+
 ## 0.2.1 — 2026-11-29
 
 ### Changed
