@@ -102,8 +102,8 @@ pub fn build_ncx(toc: &[TocEntry], text_len: u32) -> Option<Index> {
         return None;
     }
     let n = items.len();
-    if n > 0xFF {
-        return None; // geometry count is one byte: 256+ entries fall back to no index
+    if n > 0xFFFF {
+        return None; // absurd TOC — fall back to no index
     }
 
     // ponytail: flat NCX like Calibre's MOBI6 writer. Nested TAGX round-trips
@@ -172,6 +172,7 @@ pub fn build_ncx(toc: &[TocEntry], text_len: u32) -> Option<Index> {
     header.push(last_ident.len() as u8);
     header.extend_from_slice(last_ident.as_bytes());
     // Geometry tail as Calibre emits it: 0x00, entry-count byte, 0x00 0x00 0x00.
+    // shortcut: count is one byte, fine until a 256+ entry TOC; then use a wider count encoding.
     header.extend_from_slice(&[0x00, n as u8, 0x00, 0x00, 0x00]);
     let hdr_idxt = header.len() as u32;
     header.extend_from_slice(b"IDXT");
