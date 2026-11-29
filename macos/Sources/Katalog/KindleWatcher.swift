@@ -351,14 +351,14 @@ final class KindleWatcher: NSObject, ObservableObject {
         lastFailure = nil
         jobs.append(job)
         Task.detached { [weak self] in
+            let tmp = FileManager.default.temporaryDirectory
+                .appendingPathComponent(UUID().uuidString).appendingPathExtension("mobi")
+            defer { try? FileManager.default.removeItem(at: tmp) }
             do {
-                let tmp = FileManager.default.temporaryDirectory
-                    .appendingPathComponent(UUID().uuidString).appendingPathExtension("mobi")
                 try convertEpubToMobi(epubPath: epubPath, outPath: tmp.path)
                 try await self?.withAccess(to: device) {
                     try self?.performTransfer(book, from: tmp.path, to: $0)
                 }
-                try? FileManager.default.removeItem(at: tmp)
                 await self?.finish(job, error: nil)
             } catch { await self?.finish(job, error: error.localizedDescription) }
         }
@@ -391,8 +391,20 @@ final class KindleWatcher: NSObject, ObservableObject {
         let fm = FileManager.default
         let src = URL(fileURLWithPath: srcPath)
         let dest = device.documents.appendingPathComponent(book.deviceFilename)
-        if fm.fileExists(atPath: dest.path) { try fm.removeItem(at: dest) }
-        try fm.copyItem(at: src, to: dest)
+        // Copy to a hidden temp name first (the scanner skips dotfiles), then swap
+        // it in, so an unplug or full disk mid-copy never costs the existing copy.
+        let part = device.documents.appendingPathComponent(".\(UUID().uuidString).mobi.part")
+        do {
+            try fm.copyItem(at: src, to: part)
+            if fm.fileExists(atPath: dest.path) {
+                _ = try fm.replaceItemAt(dest, withItemAt: part)
+            } else {
+                try fm.moveItem(at: part, to: dest)
+            }
+        } catch {
+            try? fm.removeItem(at: part)
+            throw error
+        }
         // Record the file we just wrote in the on-device index so the next
         // reconnect reuses its keys instead of re-parsing it. Keys come from
         // fileKeys (the same primitive scanKeys uses), so this entry is
