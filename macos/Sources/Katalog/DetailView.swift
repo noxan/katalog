@@ -33,23 +33,15 @@ struct DetailView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var confirmingRemoval = false
     @State private var heroTint = Self.neutralHero
-    #if DEBUG
-    /// Screenshot aid. Forcing hoverSide doesn't stick: the gutter's first onHover(false) resets it.
-    private static let debugPeekNext = CommandLine.arguments.contains("-KatalogPeekNext")
-    #else
-    private static let debugPeekNext = false
-    #endif
     @State private var hoverOrigin: CGPoint?   // first pointer position seen in a gutter since opening
     @State private var hoverArmed = false      // set once the pointer has moved from it
     @State private var swipedAway = false   // card flew up after an overscroll past the bottom
     @State private var hoverSide = 0   // -1 / 1 while the pointer is over that gutter
     @State private var neighborTints: [Int64: Color] = [:]   // hero colors of the books beside this one
 
-    @State private var shift: CGFloat = 0   // the carousel's offset in pages: ∓1 while gliding to a neighbor
-    @State private var lead = 0             // the slot that holds the page in focus while gliding
-    @State private var pinned = 0           // slot kept visible beside the page, whether hovered or not
     @State private var moving = false       // a switch is in flight
-    @State private var dimmed = false       // Reduce Motion: the carousel fades instead of gliding
+    @State private var dimmed = false       // the card is faded out mid-switch
+    @State private var drift: CGFloat = 0   // small sideways nudge while switching, in the direction of travel
 
     var body: some View {
         ZStack {
@@ -60,12 +52,9 @@ struct DetailView: View {
             GeometryReader { geo in
                 let size = CGSize(width: min(860, geo.size.width - 2 * Self.gutter), height: geo.size.height - 40)
                 ZStack {
-                    // One row: previous, current, next. Switching glides the whole row by a page.
-                    ZStack {
-                        ForEach([-1, 0, 1], id: \.self) { card($0, size) }
-                    }
-                    .offset(x: shift * (size.width + Self.peekGap))
-                    .opacity(dimmed ? 0 : 1)
+                    card(size)
+                        .offset(x: drift)
+                        .opacity(dimmed ? 0 : 1)
                     // The chevrons belong to the window, not the card, so they stay put.
                     HStack(spacing: 0) {
                         navButton(-1).frame(width: Self.gutter)
@@ -75,7 +64,6 @@ struct DetailView: View {
                     .allowsHitTesting(!moving)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .clipped()   // the neighbors run off the window edge
             }
         }
         .background { shortcuts }
@@ -136,61 +124,41 @@ struct DetailView: View {
 
     private static let gutter: CGFloat = 72
     private static let swipeAwayDistance: CGFloat = 110   // overscroll past the bottom that closes the card
-    private static let peekGap: CGFloat = 40   // between the card and a peeking neighbor; the chevron sits in it
+    private static let peekGap: CGFloat = 40   // between the card and its gutter; the chevron sits in it
+    private static let switchNudge: CGFloat = 24   // how far the card drifts while switching books
 
-    /// One page of the carousel: slot 0 is the book in focus, ±1 its neighbors. Every slot renders the
-    /// same read-only `BookPage`, so a neighbor gliding in already looks exactly like the card it becomes.
-    @ViewBuilder private func card(_ delta: Int, _ size: CGSize) -> some View {
-        let main = delta == 0
-        if let page = main ? book : neighbor(delta) {
-            let up = lead == delta   // in focus: no dimming, full shadow
-            let hovered = hoverSide == delta || (delta == 1 && Self.debugPeekNext)
-            let shown = main || hovered || pinned == delta
-            ScrollView {
-                if main, draft != nil {
-                    VStack(spacing: 0) { editHero; editLower }
-                } else {
-                    BookPage(book: page, tint: main ? heroTint : neighborTints[page.id] ?? Self.neutralHero,
-                             expanded: main ? $expanded : .constant(false),
-                             status: main ? $status : .constant(nil),
-                             filter: filter, edit: { edit($0) }, reveal: reveal, setCover: setCover)
-                }
+    /// The one card in focus: the read-only `BookPage`, or the inline editor.
+    private func card(_ size: CGSize) -> some View {
+        ScrollView {
+            if draft != nil {
+                VStack(spacing: 0) { editHero; editLower }
+            } else {
+                BookPage(book: book, tint: heroTint, expanded: $expanded, status: $status,
+                         filter: filter, edit: { edit($0) }, reveal: reveal, setCover: setCover)
             }
-            .id(page.id)   // fresh scroll position (at top) on every switch; swapped without animation
-            .scrollDisabled(!main)
-            // Swipe away: past the bottom, the trackpad's elastic overscroll first bounces; pulling
-            // further closes the card. ponytail: needs elastic scrolling — a plain mouse wheel can't
-            // overscroll, so those users keep the close button and Esc.
-            .onScrollGeometryChange(for: CGFloat.self) { g in
-                g.contentOffset.y - max(0, g.contentSize.height - g.containerSize.height)
-            } action: { _, overscroll in
-                if main, overscroll > Self.swipeAwayDistance { swipeAway() }
-            }
-            .frame(width: size.width, height: size.height)
-            .background(Theme.bg)
-            .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
-            .brightness(up ? 0 : -0.12)   // recessed behind the card in focus
-            // Depth: a hairline rim catches the light, a soft shadow lifts the focused card.
-            .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous)
-                .strokeBorder(.white.opacity(0.12), lineWidth: 1))
-            .shadow(color: .black.opacity(up ? 0.6 : 0.2), radius: up ? 40 : 12, y: up ? 24 : 4)
-            // ponytail: chrome floats over the card (fixed while scrolling). Every slot carries it so it
-            // trades places with the glide; only the focused one is visible, and only the main is enabled.
-            .overlay(alignment: .topLeading) {
-                Group { if main, let d = draft { findOnlineButton(d) } else { closeButton } }
-                    .opacity(up ? 1 : 0).disabled(!up)
-            }
-            .overlay(alignment: .topTrailing) {
-                Group { if main { chrome } else { readChrome } }
-                    .opacity(up ? 1 : 0).disabled(!up)
-            }
-            .animation(reduceMotion ? nil : .smooth(duration: 0.2), value: draft == nil)
-            .offset(y: main && swipedAway ? -160 : 0)
-            .opacity(main ? (swipedAway ? 0 : 1) : shown ? 1 : 0)
-            .offset(x: CGFloat(delta) * (size.width + Self.peekGap + (shown ? 0 : 40)))
-            .animation(reduceMotion ? .easeInOut(duration: 0.2) : .spring(duration: 0.35), value: hovered)
-            .allowsHitTesting(main)
         }
+        .id(book.id)   // fresh scroll position (at top) on every switch; swapped while faded out
+        // Swipe away: past the bottom, the trackpad's elastic overscroll first bounces; pulling
+        // further closes the card. ponytail: needs elastic scrolling — a plain mouse wheel can't
+        // overscroll, so those users keep the close button and Esc.
+        .onScrollGeometryChange(for: CGFloat.self) { g in
+            g.contentOffset.y - max(0, g.contentSize.height - g.containerSize.height)
+        } action: { _, overscroll in
+            if overscroll > Self.swipeAwayDistance { swipeAway() }
+        }
+        .frame(width: size.width, height: size.height)
+        .background(Theme.bg)
+        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+        // Depth: a hairline rim catches the light, a soft shadow lifts the card off the blur.
+        .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous)
+            .strokeBorder(.white.opacity(0.12), lineWidth: 1))
+        .shadow(color: .black.opacity(0.6), radius: 40, y: 24)
+        // Chrome floats over the card (fixed while scrolling).
+        .overlay(alignment: .topLeading) { if let d = draft { findOnlineButton(d) } else { closeButton } }
+        .overlay(alignment: .topTrailing) { chrome }
+        .animation(reduceMotion ? nil : .smooth(duration: 0.2), value: draft == nil)
+        .offset(y: swipedAway ? -160 : 0)
+        .opacity(swipedAway ? 0 : 1)
     }
 
     /// Hidden buttons carry the keyboard shortcuts: arrows step in read mode
@@ -453,8 +421,6 @@ struct DetailView: View {
     /// runs this without animation and nothing visibly changes.
     private func land(_ next: Book) {
         book = next
-        shift = 0
-        lead = 0
         expanded = false
         // Prefetched, so the new page arrives in its own color instead of crossfading in.
         if let tint = neighborTints[next.id] { heroTint = tint }
@@ -466,32 +432,16 @@ struct DetailView: View {
         withTransaction(t, body)
     }
 
-    /// Glide to a neighbor: one continuous move of the whole row, the neighbor coming to the center
-    /// while the current card takes its place beside it. Then swap state while nothing can show.
+    /// Switch books calmly in place: a short fade with a small nudge in the direction of travel,
+    /// swap while invisible, then settle back in. One card, nothing lingering beside it.
     private func show(_ next: Book) {
         guard !moving else { return }
-        guard let delta = [-1, 1].first(where: { neighbor($0)?.id == next.id }) else {
-            land(next)   // a save reordered the library; there is nothing adjacent to glide to
-            return
-        }
+        let forward = (index ?? 0) < (ordered.firstIndex { $0.id == next.id } ?? 0)
+        let nudge: CGFloat = reduceMotion ? 0 : (forward ? -1 : 1) * Self.switchNudge
         moving = true
-        if reduceMotion {
-            // ponytail: a quick fade out and back in rather than a true crossfade.
-            withAnimation(.easeIn(duration: 0.1)) { dimmed = true } completion: {
-                withoutAnimation { land(next); moving = false }
-                withAnimation(.easeOut(duration: 0.1)) { dimmed = false }
-            }
-            return
-        }
-        withoutAnimation { pinned = delta }   // the target appears in its slot at once, then glides
-        withAnimation(.smooth(duration: 0.5)) {
-            shift = -CGFloat(delta); lead = delta
-        } completion: {
-            // The old page now sits in the slot behind; keep it there until it recedes like a peek.
-            withoutAnimation { land(next); pinned = -delta; moving = false }
-            DispatchQueue.main.async {
-                if !moving { withAnimation(.smooth(duration: 0.3)) { pinned = 0 } }
-            }
+        withAnimation(.easeIn(duration: 0.14)) { dimmed = true; drift = nudge } completion: {
+            withoutAnimation { land(next); drift = -nudge }
+            withAnimation(.smooth(duration: 0.32)) { dimmed = false; drift = 0 } completion: { moving = false }
         }
     }
 
@@ -523,7 +473,7 @@ struct DetailView: View {
                         style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
                 .frame(width: 14, height: 44)
                 .scaleEffect(x: delta < 0 ? -1 : 1)
-                // Centered in the gap between this card and the peeking neighbor.
+                // Just off the card's edge.
                 .padding(delta < 0 ? .trailing : .leading, (Self.peekGap - 14) / 2)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: delta < 0 ? .trailing : .leading)
                 .contentShape(Rectangle())
@@ -533,7 +483,7 @@ struct DetailView: View {
         .opacity(disabled ? 0 : 1)
         .help(delta < 0 ? "Previous book" : "Next book")
         // Ignore the pointer until it actually moves: clicking a tile at the grid's edge opens the
-        // card with the pointer already in a gutter, and that shouldn't trigger the peek.
+        // card with the pointer already in a gutter, and that shouldn't light the chevron.
         .onContinuousHover(coordinateSpace: .global) { phase in
             switch phase {
             case .active(let p):
