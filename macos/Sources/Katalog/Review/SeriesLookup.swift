@@ -161,12 +161,17 @@ enum SeriesMatch {
         return tag.count == 2 ? tag : three[tag]
     }
 
-    /// The series' names: English, then the book's language, then the rest.
+    /// The series' names the card should offer: English, then the book's language.
+    static func preferred(_ series: WikidataSeries, language: String?) -> [String] {
+        var seen = Set<String>()
+        return ["en", language].compactMap { $0 }.compactMap { series.labels[$0] }.filter { seen.insert($0).inserted }
+    }
+
+    /// Every name of the series, preferred ones first.
     static func names(of series: WikidataSeries, language: String?) -> [String] {
-        let first = ["en", language].compactMap { $0 }.compactMap { series.labels[$0] }
         let rest = series.labels.sorted { $0.key < $1.key }.map(\.value) + series.aliases
         var seen = Set<String>()
-        return (first + rest).filter { seen.insert($0).inserted }
+        return (preferred(series, language: language) + rest).filter { seen.insert($0).inserted }
     }
 
     enum Step: Equatable {
@@ -187,8 +192,9 @@ enum SeriesMatch {
             let series = accepted.flatMap(\.series).filter { seen.insert($0.qid).inserted }
             if !series.isEmpty {
                 return .done(OnlineSeries(bookId: book.id, standalone: false, series: series.map {
-                    OnlineSeriesItem(qid: $0.qid, names: names(of: $0, language: languageCode(book.language)),
-                                     index: $0.ordinal)
+                    let language = languageCode(book.language)
+                    return OnlineSeriesItem(qid: $0.qid, names: names(of: $0, language: language),
+                                            preferred: preferred($0, language: language), index: $0.ordinal)
                 }))
             }
             known = known || !accepted.isEmpty

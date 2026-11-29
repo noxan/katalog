@@ -45,7 +45,10 @@ private func resolved(_ book: Book, _ works: [WikidataWork]) -> OnlineSeries? {
 @Test func matchesAnyLanguageAndOrdersTheNamesByLanguage() throws {
     let works = parse(wikidataWorks)
     let hit = try #require(resolved(book("Blood of Elves", "Andrzej Sapkowski", language: "ger"), works))
-    #expect(hit.series[0].names.prefix(2) == ["The Witcher", "Geralt-Saga"])
+    #expect(hit.series[0].preferred == ["The Witcher", "Geralt-Saga"])
+    // An English book is offered the English name only.
+    let english = try #require(resolved(book("Blood of Elves", "Andrzej Sapkowski", language: "en"), works))
+    #expect(english.series[0].preferred == ["The Witcher"])
     #expect(hit.series[0].index == 3)
 }
 

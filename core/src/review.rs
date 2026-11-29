@@ -62,8 +62,10 @@ pub struct OnlineSeries {
 pub struct OnlineSeriesItem {
     /// Wikidata item of the series; stable, so it keys the suggestion.
     pub qid: String,
-    /// Every name of the series: English first, then the book's language.
+    /// Every name of the series, for telling whether the library has it.
     pub names: Vec<String>,
+    /// The names worth offering: the English one, then the book's language's.
+    pub preferred: Vec<String>,
     pub index: Option<f64>,
 }
 
@@ -544,7 +546,7 @@ fn series_found(books: &[Book], online: &[OnlineSeries]) -> Vec<ReviewSuggestion
             let own = in_library(chosen)
                 .and_then(|key| rank(library[&key].iter().map(|(n, b)| (*n, b.len()))).into_iter().next());
             let mut options: Vec<String> =
-                own.into_iter().chain(chosen.names.iter().take(2).cloned()).collect();
+                own.into_iter().chain(chosen.preferred.iter().cloned()).collect();
             let mut seen = Vec::new();
             options.retain(|o| !seen.contains(o) && { seen.push(o.clone()); true });
             items.sort_by(|a, b| a.new_index.partial_cmp(&b.new_index).unwrap_or(std::cmp::Ordering::Equal));
@@ -858,6 +860,7 @@ mod tests {
                 .map(|(qid, names, index)| OnlineSeriesItem {
                     qid: qid.to_string(),
                     names: names.iter().map(|n| n.to_string()).collect(),
+                    preferred: names.iter().take(2).map(|n| n.to_string()).collect(),
                     index: *index,
                 })
                 .collect(),
