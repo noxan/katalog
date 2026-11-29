@@ -364,8 +364,9 @@ struct DetailView: View {
             .font(.caption)
         } else if let series = book.series, !series.isEmpty {
             let pos = book.seriesIndex.map { " #\(BookDraft.formatIndex($0))" } ?? ""
-            Button { filter(series) } label: { eyebrow("\(series.uppercased())\(pos) ›") }
-                .buttonStyle(.plain).pointerStyle(.link)
+            // Same link behavior as the authors: underline only on hover.
+            FilterLink(text: "\(series.uppercased())\(pos) ›") { filter(series) }
+                .font(.caption.weight(.semibold)).tracking(1)
                 .foregroundStyle(.white.opacity(0.6))
         } else {
             Button { edit(.series) } label: { eyebrow("ADD SERIES…") }
