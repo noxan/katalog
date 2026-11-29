@@ -71,7 +71,8 @@ struct ContentView: View {
     var body: some View {
         ZStack {
             mainContent
-                .blur(radius: detail == nil ? 0 : 24)
+                .blur(radius: detail == nil ? 0 : 30)
+                .brightness(detail == nil ? 0 : -0.12)
                 .allowsHitTesting(detail == nil)
             if let book = detail { detailOverlay(book) }
         }

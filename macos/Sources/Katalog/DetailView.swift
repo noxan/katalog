@@ -37,7 +37,8 @@ struct DetailView: View {
 
     var body: some View {
         ZStack {
-            Rectangle().fill(.black.opacity(0.3))
+            // Clear hit area only: the dim/blur lives on the grid, so it ramps up instead of fading in as a layer.
+            Color.clear
                 .contentShape(Rectangle())
                 .onTapGesture { cancel(thenClose: true) }
             GeometryReader { geo in
