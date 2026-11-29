@@ -602,6 +602,7 @@ impl Library {
         let authors = normalize_authors(meta.authors);
         let author = authors.first().map(String::as_str).unwrap_or("Unknown");
 
+        let mut copied = None;
         let file_path = if copy {
             let dest = if organize {
                 // "Author/Title - Author.ext" — self-describing, and different
@@ -622,13 +623,14 @@ impl Library {
             // Best effort, managed copies only: a file imported in place is the
             // user's and stays untouched.
             let _ = epub::normalize_cover(&dest);
+            copied = Some(dest.clone());
             dest
         } else {
             src.to_path_buf()
         };
 
         // Insert first to get the id, then cache the cover keyed by id.
-        let id = {
+        let inserted = (|| -> Result<i64, rusqlite::Error> {
             let conn = self.lock();
             conn.execute(
                 "INSERT INTO books
@@ -647,18 +649,29 @@ impl Library {
                     meta.page_count,
                 ],
             )?;
-            conn.last_insert_rowid()
+            Ok(conn.last_insert_rowid())
+        })();
+        let id = match inserted {
+            Ok(id) => id,
+            Err(e) => {
+                // Don't leave an unindexed copy behind.
+                if let Some(c) = &copied {
+                    let _ = fs::remove_file(c);
+                }
+                return Err(e.into());
+            }
         };
 
         if let Some(bytes) = &meta.cover {
             // Content-versioned name (see cover_name) — one scheme shared with edits.
+            // Best effort: a missing cover must not fail an import that already indexed.
             let p = self.covers_dir.join(cover_name(id, bytes));
-            fs::write(&p, bytes)?;
-            let conn = self.lock();
-            conn.execute(
-                "UPDATE books SET cover_path = ?1 WHERE id = ?2",
-                rusqlite::params![p.to_string_lossy(), id],
-            )?;
+            if fs::write(&p, bytes).is_ok() {
+                let _ = self.lock().execute(
+                    "UPDATE books SET cover_path = ?1 WHERE id = ?2",
+                    rusqlite::params![p.to_string_lossy(), id],
+                );
+            }
         }
 
         self.get(id)?
