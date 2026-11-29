@@ -20,7 +20,12 @@ struct ReviewToggle: View {
                 }
         }
         .help(open > 0 ? "Review \(open) suggestion\(open == 1 ? "" : "s")" : "Review library")
-        .task(id: store.books) { await model.refresh(from: store) }
+        .task(id: store.books) {
+            // Debounce import chunks; the final books change refreshes once.
+            try? await Task.sleep(for: .milliseconds(500))
+            guard !Task.isCancelled, store.activeImports == 0 else { return }
+            await model.refresh(from: store)
+        }
     }
 }
 
