@@ -223,6 +223,13 @@ pub struct EpubEdit<'a> {
 /// rbook's editor preserves every other resource and keeps the OCF invariants
 /// valid for EPUB 2 and 3 (mimetype-first/stored, refreshed dcterms:modified).
 pub fn write_metadata(path: &Path, edit: &EpubEdit) -> Result<(), String> {
+    let tmp = write_metadata_temp(path, edit)?;
+    std::fs::rename(&tmp, path).map_err(|e| cleanup(&tmp, format!("replace epub: {e}")))
+}
+
+/// Like `write_metadata`, but leaves the original untouched and returns the
+/// temp sibling holding the edited epub; the caller renames or deletes it.
+pub fn write_metadata_temp(path: &Path, edit: &EpubEdit) -> Result<std::path::PathBuf, String> {
     let mut epub = rbook::Epub::open(path).map_err(|e| format!("open epub: {e}"))?;
 
     // Cover: remove takes precedence; otherwise replace an existing cover's bytes
@@ -317,15 +324,13 @@ pub fn write_metadata(path: &Path, edit: &EpubEdit) -> Result<(), String> {
         }
     }
 
-    // Atomic: write to a sibling temp file, then rename over the original.
     let tmp = temp_sibling(path);
     editor
         .modified_now()
         .write()
         .save(&tmp)
         .map_err(|e| cleanup(&tmp, format!("save epub: {e}")))?;
-    std::fs::rename(&tmp, path).map_err(|e| cleanup(&tmp, format!("replace epub: {e}")))?;
-    Ok(())
+    Ok(tmp)
 }
 
 /// Give the cover a plain filename when its manifest href is percent-encoded

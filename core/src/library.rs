@@ -390,6 +390,7 @@ impl Library {
         let new_path = self
             .reorganized_path(&file_path, &edit)
             .filter(|p| *p != file_path);
+        let mut case_only = false;
         if let Some(new_path) = &new_path {
             // A case-only change ("Competition" → "competition") resolves to
             // the book's own file on a case-insensitive volume; that is a
@@ -398,6 +399,7 @@ impl Library {
                 (fs::canonicalize(new_path), fs::canonicalize(&file_path)),
                 (Ok(a), Ok(b)) if a == b
             );
+            case_only = own;
             if new_path.exists() && !own {
                 return Err(KatalogError::Message(format!(
                     "a file already exists at {}",
@@ -406,9 +408,12 @@ impl Library {
             }
         }
 
-        // 2. Write metadata (and any new cover) back into the epub itself.
+        // 2. Write metadata (and any new cover) into a temp copy of the epub.
+        // It replaces the original only once the row is updated, so a failure
+        // leaves file and row both as they were.
+        let mut temp = None;
         if book.format == "epub" {
-            epub::write_metadata(&file_path, &epub::EpubEdit {
+            temp = Some(epub::write_metadata_temp(&file_path, &epub::EpubEdit {
                 title: &edit.title,
                 authors: &authors,
                 publisher: nonempty(&edit.publisher),
@@ -419,15 +424,20 @@ impl Library {
                 series_index: edit.series_index,
                 cover: edit.cover.as_deref(),
                 remove_cover: edit.remove_cover,
-            })?;
+            })?);
         }
 
-        // Reorganize the managed file to match a changed title/author.
+        // Reorganize the managed file to match a changed title/author. The
+        // file itself moves after the row update (below).
         let orig_path = file_path.clone();
         let mut moved = false;
         if let Some(new_path) = new_path {
-            fs::create_dir_all(new_path.parent().unwrap_or(&self.books_dir))?;
-            fs::rename(&file_path, &new_path)?;
+            if let Err(e) = fs::create_dir_all(new_path.parent().unwrap_or(&self.books_dir)) {
+                if let Some(t) = &temp {
+                    let _ = fs::remove_file(t);
+                }
+                return Err(e.into());
+            }
             moved = true;
             file_path = new_path;
         }
@@ -450,9 +460,11 @@ impl Library {
                 book.cover_path.clone()
             };
 
-            // 4. Update the index row.
-            let conn = self.lock();
-            conn.execute(
+            // 4. Update the index row, and commit only once the file is in
+            // place, so a failed rename can't leave the row pointing nowhere.
+            let mut conn = self.lock();
+            let tx = conn.transaction()?;
+            tx.execute(
                 "UPDATE books SET title=?1, authors=?2, series=?3, series_index=?4, publisher=?5,
                      isbn=?6, language=?7, description=?8, cover_path=?9, file_path=?10
                  WHERE id=?11",
@@ -470,14 +482,37 @@ impl Library {
                     id,
                 ],
             )?;
+            // A case-only rename must go through the original's own name:
+            // renaming over it would keep the old casing on APFS.
+            if moved && (case_only || temp.is_none()) {
+                fs::rename(&orig_path, &file_path)?;
+            }
+            if let Some(t) = &temp {
+                if let Err(e) = fs::rename(t, &file_path) {
+                    if moved && case_only {
+                        let _ = fs::rename(&file_path, &orig_path);
+                    }
+                    return Err(e.into());
+                }
+            }
+            if let Err(e) = tx.commit() {
+                // Undo the placement; the row still names the original.
+                if moved {
+                    let _ = fs::rename(&file_path, &orig_path);
+                }
+                return Err(e.into());
+            }
+            if temp.is_some() && moved && !case_only {
+                let _ = fs::remove_file(&orig_path);
+            }
             Ok(cover_path)
         })();
         let cover_path = match applied {
             Ok(c) => c,
             Err(e) => {
-                // Keep the file where the row says it is.
-                if moved {
-                    let _ = fs::rename(&file_path, &orig_path);
+                // The transaction rolled back: the original stays in place.
+                if let Some(t) = &temp {
+                    let _ = fs::remove_file(t);
                 }
                 if let Some(p) = &new_cover {
                     if book.cover_path.as_deref() != Some(&*p.to_string_lossy()) {
