@@ -115,11 +115,14 @@ final class KindleWatcher: NSObject, ObservableObject {
     func rescan() {
         let fm = FileManager.default
         let vols = fm.mountedVolumeURLs(
-            includingResourceValuesForKeys: nil, options: [.skipHiddenVolumes]
+            includingResourceValuesForKeys: [.volumeIsLocalKey], options: [.skipHiddenVolumes]
         ) ?? []
         // Bookmarks resolved before a reconnect can still reference the previous
         // mount instance. Always discover and scan through the fresh mount URL.
-        devices = vols.filter(isKindle).map(Device.init(volume:))
+        // Stat only local volumes: a hung network mount would block the main thread.
+        devices = vols.filter {
+            (try? $0.resourceValues(forKeys: [.volumeIsLocalKey]))?.volumeIsLocal == true && isKindle($0)
+        }.map(Device.init(volume:))
         scanGeneration = UUID()
         removedThisScan = []
         let generation = scanGeneration
