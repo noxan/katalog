@@ -34,6 +34,7 @@ struct EditView: View {
 
     @State private var proposed: [Proposed] = []   // fetched fields awaiting the user's pick
     @State private var showingProposal = false
+    @State private var confirmingDiscard = false
     @State private var known: [Field: [String]] = [:]   // distinct library values per field, for suggestions
 
     /// One field an online result would change; `apply` writes it into the form.
@@ -90,7 +91,7 @@ struct EditView: View {
                 .disabled(fetching)
                 .help("Search Open Library and pick the right match")
                 Spacer()
-                Button("Cancel") { dismiss() }
+                Button("Cancel") { if dirty { confirmingDiscard = true } else { dismiss() } }
                     .keyboardShortcut(.cancelAction)
                     .disabled(saving)  // the rewrite can't be aborted midway
                 if saving { ProgressView().controlSize(.small) }
@@ -102,6 +103,11 @@ struct EditView: View {
         }
         .padding(Theme.spacing * 1.4)
         .frame(width: 540)
+        .interactiveDismissDisabled(dirty)
+        .confirmationDialog("Discard changes?", isPresented: $confirmingDiscard) {
+            Button("Discard", role: .destructive) { dismiss() }
+            Button("Keep Editing", role: .cancel) {}
+        }
         .onAppear {
             focus = initialFocus
             known = [
@@ -166,6 +172,18 @@ struct EditView: View {
     private var parsedAuthors: [String] {
         authors.map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }
+    }
+
+    /// Any field differs from the book, or the cover was changed or removed.
+    private var dirty: Bool {
+        title != book.title || parsedAuthors != book.authors
+            || emptyToNil(series) != emptyToNil(book.series ?? "")
+            || seriesIndex.trimmingCharacters(in: .whitespaces) != (book.seriesIndex.map(Self.formatIndex) ?? "")
+            || emptyToNil(publisher) != emptyToNil(book.publisher ?? "")
+            || emptyToNil(isbn) != emptyToNil(book.isbn ?? "")
+            || emptyToNil(language) != emptyToNil(book.language ?? "")
+            || emptyToNil(descriptionText) != emptyToNil(book.description ?? "")
+            || coverData != nil || removeCover
     }
 
     private var firstAuthor: String { parsedAuthors.first ?? "" }
