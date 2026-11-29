@@ -150,11 +150,12 @@ struct DetailView: View {
             rightColumn
         }
         .padding(.horizontal, 64)
-        .padding(.top, 64)
-        .padding(.bottom, 32)
+        .padding(.top, draft == nil ? 40 : 64)   // edit mode clears the chrome row
+        .padding(.bottom, 40)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(LinearGradient(colors: [heroTint.mix(with: .white, by: 0.12), heroTint],
-                                   startPoint: .top, endPoint: .bottom))
+                                   startPoint: .top, endPoint: .bottom)
+            .animation(reduceMotion ? nil : .smooth(duration: 0.4), value: heroTint))
         .environment(\.colorScheme, .dark)
     }
 
@@ -509,12 +510,20 @@ struct DetailView: View {
     }
 
     private static let isoParser = ISO8601DateFormatter()
+    /// The library stores SQLite-style UTC timestamps.
+    private static let sqlParser: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TimeZone(identifier: "UTC")
+        f.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        return f
+    }()
     private static let dateDisplay: DateFormatter = {
         let f = DateFormatter(); f.dateStyle = .medium; return f
     }()
     private var formattedAdded: String {
         // ponytail: unknown ISO variant → show the raw string rather than hide the row.
-        if let d = Self.isoParser.date(from: book.addedAt) { return Self.dateDisplay.string(from: d) }
+        if let d = Self.sqlParser.date(from: book.addedAt) ?? Self.isoParser.date(from: book.addedAt) { return Self.dateDisplay.string(from: d) }
         return book.addedAt
     }
 
@@ -562,20 +571,17 @@ struct DetailView: View {
     }
 
     private var readChrome: some View {
-        GlassEffectContainer(spacing: 8) {
-            HStack(spacing: 8) {
-                Button { edit() } label: { chromeIcon("pencil") }
-                    .buttonStyle(.glass)
-                    .buttonBorderShape(.circle)
-                    .help("Edit metadata")
-                Menu { menuItems } label: { chromeIcon("ellipsis") }
-                    .menuStyle(.button)
-                    .menuIndicator(.hidden)
-                    .buttonStyle(.glass)
-                    .buttonBorderShape(.circle)
-                    .fixedSize()
-            }
+        HStack(spacing: 0) {
+            Button { edit() } label: { chromeIcon("pencil") }
+                .buttonStyle(.plain)
+                .help("Edit metadata")
+            Menu { menuItems } label: { chromeIcon("ellipsis") }
+                .menuStyle(.button)
+                .buttonStyle(.plain)
+                .menuIndicator(.hidden)
+                .fixedSize()
         }
+        .glassEffect(.regular.interactive(), in: .capsule)
         .padding(16)
         .environment(\.colorScheme, .dark)
     }
@@ -607,13 +613,11 @@ struct DetailView: View {
     }
 
     private func chromeIcon(_ name: String) -> some View {
-        Image(systemName: name).font(.system(size: 13, weight: .semibold)).frame(width: 20, height: 20)
+        Image(systemName: name).font(.system(size: 14, weight: .semibold))
+            .frame(width: 42, height: 36).contentShape(Rectangle())
     }
 
     @ViewBuilder private var menuItems: some View {
-        Button { edit() } label: {
-            Label("Edit Metadata…", systemImage: "pencil")
-        }
         Button { reveal() } label: {
             Label("Show in Finder", systemImage: "folder")
         }
