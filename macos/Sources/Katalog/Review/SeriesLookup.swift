@@ -1,0 +1,297 @@
+import Foundation
+import KatalogCore
+
+/// A series a Wikidata work belongs to: its names in every language, and the
+/// work's number in it.
+struct WikidataSeries: Codable, Equatable {
+    let qid: String
+    let labels: [String: String]
+    let aliases: [String]
+    let ordinal: Double?
+}
+
+/// A Wikidata work a search returned, with what it takes to judge it against a
+/// book later without asking again.
+struct WikidataWork: Codable, Equatable {
+    /// Labels and aliases in every language.
+    let titles: [String]
+    /// The names of each author, in every language.
+    let authors: [[String]]
+    let series: [WikidataSeries]
+}
+
+/// Wikidata's JSON, only the fields used.
+enum WikidataJSON {
+    struct Entity {
+        var labels: [String: String] = [:]
+        var aliases: [String] = []
+        var authors: [String] = []
+        var series: [(qid: String, ordinal: Double?)] = []
+        /// Every label, then every alias.
+        var names: [String] { Array(labels.values) + aliases }
+    }
+
+    private struct Response: Decodable {
+        let entities: [String: Raw]?
+    }
+    private struct Raw: Decodable {
+        let labels: [String: Term]?
+        let aliases: [String: [Term]]?
+        let claims: [String: [Claim]]?
+    }
+    private struct Term: Decodable { let value: String }
+    private struct Claim: Decodable {
+        let mainsnak: Snak
+        let qualifiers: [String: [Snak]]?
+    }
+    private struct Snak: Decodable {
+        let datavalue: DataValue?
+        /// The item an entity-valued snak points at, or the text of a string one.
+        var id: String? { if case .id(let id)? = datavalue?.value { id } else { nil } }
+        var text: String? { if case .text(let text)? = datavalue?.value { text } else { nil } }
+    }
+    private struct DataValue: Decodable {
+        enum Value: Decodable {
+            case id(String), text(String)
+            struct Ref: Decodable { let id: String }
+            init(from decoder: Decoder) throws {
+                let one = try decoder.singleValueContainer()
+                if let text = try? one.decode(String.self) { self = .text(text); return }
+                self = .id(try one.decode(Ref.self).id)
+            }
+        }
+        let value: Value?
+        init(from decoder: Decoder) throws {
+            value = try? decoder.container(keyedBy: Key.self).decode(Value.self, forKey: .value)
+        }
+        enum Key: String, CodingKey { case value }
+    }
+
+    /// The ids a `list=search` answer names, best first.
+    static func searchIDs(_ data: Data) -> [String] {
+        struct Search: Decodable { struct Hit: Decodable { let title: String }; let query: Q?
+            struct Q: Decodable { let search: [Hit] } }
+        let hits = (try? JSONDecoder().decode(Search.self, from: data))?.query?.search ?? []
+        return hits.map(\.title).filter { $0.range(of: #"^Q[0-9]+$"#, options: .regularExpression) != nil }
+    }
+
+    /// The entities a `wbgetentities` answer holds.
+    static func entities(_ data: Data) -> [String: Entity] {
+        let raw = (try? JSONDecoder().decode(Response.self, from: data))?.entities ?? [:]
+        return raw.mapValues { entity in
+            Entity(labels: entity.labels?.mapValues(\.value) ?? [:],
+                   aliases: entity.aliases?.values.flatMap { $0.map(\.value) } ?? [],
+                   authors: (entity.claims?["P50"] ?? []).compactMap(\.mainsnak.id),
+                   // The number is a qualifier of the series statement ("2", "2.5").
+                   series: (entity.claims?["P179"] ?? []).compactMap { claim in
+                       claim.mainsnak.id.map { ($0, claim.qualifiers?["P1545"]?.first?.text.flatMap(Double.init)) }
+                   })
+        }
+    }
+}
+
+extension WikidataJSON {
+    /// The works with their authors' and series' names filled in.
+    static func works(_ works: [Entity], authors: [String: Entity], series: [String: Entity]) -> [WikidataWork] {
+        works.map { work in
+            WikidataWork(
+                titles: work.names,
+                authors: work.authors.compactMap { authors[$0]?.names },
+                series: work.series.compactMap { item in
+                    series[item.qid].map {
+                        WikidataSeries(qid: item.qid, labels: $0.labels, aliases: $0.aliases, ordinal: item.ordinal)
+                    }
+                })
+        }
+    }
+}
+
+/// Decides whether Wikidata's answer is about a book, and what it says.
+enum SeriesMatch {
+    /// Letters and digits only, accents folded.
+    static func key(_ text: String) -> String {
+        String(text.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: nil)
+            .filter { $0.isLetter || $0.isNumber })
+    }
+
+    /// The title without a subtitle, series or edition part.
+    private static func stripped(_ title: String) -> String {
+        title.components(separatedBy: [":", "("]).first?.components(separatedBy: " - ").first ?? title
+    }
+
+    private static func authors(of book: Book) -> [String] {
+        book.authors.filter { $0.caseInsensitiveCompare("Unknown") != .orderedSame && !$0.isEmpty }
+    }
+
+    /// The searches for a book, in order: a title in any series, then the title
+    /// by its author, which also tells a standalone work from one not on record.
+    /// `title` is the book's title without any series part.
+    static func queries(for book: Book, title: String) -> [String] {
+        let title = title.map { $0 == "\"" || $0 == "\\" ? " " : $0 }
+        let quoted = "\"\(String(title).trimmingCharacters(in: .whitespaces))\""
+        guard !key(quoted).isEmpty, let surname = authors(of: book).first?
+            .split(separator: " ").last.map(String.init).map({ $0.filter { $0.isLetter || $0 == "'" } }),
+              !surname.isEmpty else { return [] }
+        return ["\(quoted) haswbstatement:P179", "\(quoted) \(surname) haswbstatement:P50"]
+    }
+
+    /// The titles a work may carry to be this book: as searched, in full, or
+    /// without a subtitle.
+    static func wanted(_ book: Book, _ title: String) -> Set<String> {
+        Set([title, book.title, stripped(book.title)].map(key).filter { !$0.isEmpty })
+    }
+
+    /// A work is the book's when its title is the book's and one of its authors
+    /// is the book's: a search returns whatever mentions the words, such as an
+    /// episode or a book about it.
+    static func accepts(_ work: WikidataWork, book: Book, title: String) -> Bool {
+        let mine = authors(of: book)
+        return work.titles.contains { wanted(book, title).contains(key($0)) }
+            && work.authors.contains { names in names.contains { n in mine.contains { sameAuthor($0, n) } } }
+    }
+
+    private static func sameAuthor(_ a: String, _ b: String) -> Bool { samePerson(a: a, b: b) }
+
+    /// Wikidata language code of a book's language ("en-GB", "ger").
+    static func languageCode(_ language: String?) -> String? {
+        guard let tag = language?.split(whereSeparator: { "-_".contains($0) }).first?.lowercased() else { return nil }
+        let three = ["eng": "en", "ger": "de", "deu": "de", "fre": "fr", "fra": "fr", "spa": "es", "ita": "it",
+                     "jpn": "ja", "dut": "nl", "nld": "nl", "por": "pt", "rus": "ru", "pol": "pl", "swe": "sv",
+                     "dan": "da", "nor": "no", "fin": "fi", "zho": "zh", "chi": "zh", "cze": "cs", "ces": "cs"]
+        return tag.count == 2 ? tag : three[tag]
+    }
+
+    /// The series' names: English, then the book's language, then the rest.
+    static func names(of series: WikidataSeries, language: String?) -> [String] {
+        let first = ["en", language].compactMap { $0 }.compactMap { series.labels[$0] }
+        let rest = series.labels.sorted { $0.key < $1.key }.map(\.value) + series.aliases
+        var seen = Set<String>()
+        return (first + rest).filter { seen.insert($0).inserted }
+    }
+
+    enum Step: Equatable {
+        /// This search has not been run.
+        case need(String)
+        /// Nothing known about the book, or what is.
+        case done(OnlineSeries?)
+    }
+
+    /// What the searches answer for a book, or the first search still missing.
+    /// `works` gives the cached answer to a search.
+    static func resolve(_ book: Book, title: String, works: (String) -> [WikidataWork]?) -> Step {
+        var known = false
+        for query in queries(for: book, title: title) {
+            guard let found = works(query) else { return .need(query) }
+            let accepted = found.filter { accepts($0, book: book, title: title) }
+            var seen = Set<String>()
+            let series = accepted.flatMap(\.series).filter { seen.insert($0.qid).inserted }
+            if !series.isEmpty {
+                return .done(OnlineSeries(bookId: book.id, standalone: false, series: series.map {
+                    OnlineSeriesItem(qid: $0.qid, names: names(of: $0, language: languageCode(book.language)),
+                                     index: $0.ordinal)
+                }))
+            }
+            known = known || !accepted.isEmpty
+        }
+        return .done(known ? OnlineSeries(bookId: book.id, standalone: true, series: []) : nil)
+    }
+}
+
+struct SeriesLookupError: LocalizedError {
+    let errorDescription: String?
+}
+
+/// Asks Wikidata which series books belong to. Sends the title and first
+/// author only, one request a second, and remembers every answer on disk.
+actor SeriesLookup {
+    private struct Entry: Codable {
+        let fetchedAt: Date
+        let works: [WikidataWork]
+    }
+
+    private var entries: [String: Entry]
+    private let file: URL
+    private var lastRequest: ContinuousClock.Instant?
+
+    init(root: URL) {
+        file = root.appendingPathComponent("series-lookups.json")
+        entries = (try? JSONDecoder().decode([String: Entry].self, from: Data(contentsOf: file))) ?? [:]
+    }
+
+    /// An answer stays good when it found something; a miss is retried after a
+    /// month, since Wikidata gains records.
+    private func cached(_ query: String) -> [WikidataWork]? {
+        guard let entry = entries[query],
+              !entry.works.isEmpty || entry.fetchedAt > Date().addingTimeInterval(-30 * 86_400) else { return nil }
+        return entry.works
+    }
+
+    /// What is already known about a book, without asking: `nil` when a search is missing.
+    func known(_ book: Book, title: String) -> (found: OnlineSeries?, complete: Bool) {
+        switch SeriesMatch.resolve(book, title: title, works: cached) {
+        case .need: (nil, false)
+        case .done(let found): (found, true)
+        }
+    }
+
+    /// Run the searches the book still needs. Throws when Wikidata cannot be
+    /// reached or asks to slow down; the answers so far are kept.
+    func fetch(_ book: Book, title: String) async throws {
+        while case .need(let query) = SeriesMatch.resolve(book, title: title, works: cached) {
+            let works = try await search(query, book: book, title: title)
+            entries[query] = Entry(fetchedAt: Date(), works: works)
+            try? JSONEncoder().encode(entries).write(to: file, options: .atomic)
+        }
+    }
+
+    /// The works a search finds with their authors and series. Only works with a
+    /// matching title and an author are worth the follow-up requests.
+    private func search(_ query: String, book: Book, title: String) async throws -> [WikidataWork] {
+        let ids = WikidataJSON.searchIDs(try await get(["action": "query", "list": "search", "srsearch": query, "srlimit": "5", "srprop": ""]))
+        guard !ids.isEmpty else { return [] }
+        let found = WikidataJSON.entities(try await entities(ids, props: "labels|aliases|claims"))
+        let wanted = SeriesMatch.wanted(book, title)
+        let works = ids.compactMap { found[$0] }.filter { work in
+            !work.authors.isEmpty && work.names.contains { wanted.contains(SeriesMatch.key($0)) }
+        }
+        guard !works.isEmpty else { return [] }
+        let authors = WikidataJSON.entities(try await entities(Array(Set(works.flatMap(\.authors))), props: "labels|aliases"))
+        let series = WikidataJSON.entities(try await entities(Array(Set(works.flatMap { $0.series.map(\.qid) })), props: "labels|aliases"))
+        return WikidataJSON.works(works, authors: authors, series: series)
+    }
+
+    /// `wbgetentities` for any number of ids, 50 at a time.
+    private func entities(_ ids: [String], props: String) async throws -> Data {
+        var merged: [String: Any] = [:]
+        for start in stride(from: 0, to: ids.count, by: 50) {
+            let data = try await get(["action": "wbgetentities", "ids": ids[start..<min(start + 50, ids.count)].joined(separator: "|"),
+                                      "props": props])
+            let part = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["entities"] as? [String: Any] ?? [:]
+            merged.merge(part) { $1 }
+        }
+        return try JSONSerialization.data(withJSONObject: ["entities": merged])
+    }
+
+    private static let api = "https://www.wikidata.org/w/api.php"
+    private static let userAgent = "Katalog/\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev") (https://github.com/noxan/katalog)"
+
+    /// One request, a second after the last. A 429 or a server error stops the
+    /// lookup rather than being retried into.
+    private func get(_ params: [String: String]) async throws -> Data {
+        if let last = lastRequest {
+            try await Task.sleep(until: last + .seconds(1))
+        }
+        lastRequest = .now
+        var comps = URLComponents(string: Self.api)!
+        comps.queryItems = params.merging(["format": "json"]) { $1 }.sorted { $0.key < $1.key }
+            .map { URLQueryItem(name: $0.key, value: $0.value) }
+        var request = URLRequest(url: comps.url!)
+        request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
+        let (data, response) = try await URLSession.shared.data(for: request)
+        if let http = response as? HTTPURLResponse, http.statusCode == 429 || http.statusCode >= 500 {
+            let wait = http.value(forHTTPHeaderField: "Retry-After").map { " Try again in \($0) s." } ?? ""
+            throw SeriesLookupError(errorDescription: "Wikidata answered \(http.statusCode).\(wait)")
+        }
+        return data
+    }
+}
