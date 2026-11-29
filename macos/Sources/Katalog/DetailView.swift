@@ -124,6 +124,7 @@ struct DetailView: View {
     }
 
     private static let gutter: CGFloat = 72
+    private static let peekGap: CGFloat = 40   // between the card and a peeking neighbor; the chevron sits in it
 
     /// The book page itself: hero + description in one scrolling rounded card.
     private var card: some View {
@@ -608,8 +609,8 @@ struct DetailView: View {
                         style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
                 .frame(width: 14, height: 44)
                 .scaleEffect(x: delta < 0 ? -1 : 1)
-                // Centered in the 16pt gap between this card and the peeking neighbor.
-                .padding(delta < 0 ? .trailing : .leading, 1)
+                // Centered in the gap between this card and the peeking neighbor.
+                .padding(delta < 0 ? .trailing : .leading, (Self.peekGap - 14) / 2)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: delta < 0 ? .trailing : .leading)
                 .contentShape(Rectangle())
         }
@@ -642,7 +643,7 @@ struct DetailView: View {
             .frame(width: size.width, height: size.height)
             .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
             .shadow(color: .black.opacity(0.35), radius: 30, y: 10)
-            .offset(x: CGFloat(delta) * (size.width + 16 + (shown || reduceMotion ? 0 : 40)))
+            .offset(x: CGFloat(delta) * (size.width + Self.peekGap + (shown || reduceMotion ? 0 : 40)))
             .opacity(shown ? 1 : 0)
             .animation(reduceMotion ? .easeInOut(duration: 0.2) : .spring(duration: 0.35), value: shown)
             .allowsHitTesting(false)
