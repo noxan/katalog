@@ -266,3 +266,52 @@ fn backfill_retries_only_failed_files_after_relaunch() {
     assert_eq!(lib.get(broken.id).unwrap().unwrap().page_count, broken.page_count);
     assert_eq!(lib.backfill_from_files().unwrap(), 0);
 }
+
+/// A failing index UPDATE after a file moved puts the file back where the row says.
+#[test]
+fn move_books_failure_moves_the_file_back() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("library.db");
+    let old_dir = tmp.path().join("books");
+    let new_dir = tmp.path().join("elsewhere");
+    let lib = katalog::Library::open(
+        db.to_string_lossy().into_owned(),
+        old_dir.to_string_lossy().into_owned(),
+    )
+    .unwrap();
+    let book = lib.import(fixture(), true, true).unwrap();
+
+    rusqlite::Connection::open(&db)
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER fail_path BEFORE UPDATE OF file_path ON books
+             BEGIN SELECT RAISE(ABORT, 'x'); END;",
+        )
+        .unwrap();
+
+    let failed = lib.move_books(new_dir.to_string_lossy().into_owned()).unwrap();
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    let row = lib.get(book.id).unwrap().unwrap();
+    assert_eq!(row.file_path, book.file_path);
+    assert!(Path::new(&row.file_path).exists(), "file back at the row's path");
+    assert!(!new_dir.join(Path::new(&book.file_path).strip_prefix(&old_dir).unwrap()).exists());
+}
+
+#[test]
+fn remove_keeps_a_file_another_row_now_references() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("library.db");
+    let books = tmp.path().join("books").to_string_lossy().into_owned();
+    let lib = katalog::Library::open(db.to_string_lossy().into_owned(), books).unwrap();
+
+    let a = lib.import(fixture(), true, true).unwrap();
+    let b = lib.import(fixture(), true, true).unwrap();
+    // B was indexed at A's path after A's file was trashed.
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    conn.execute("UPDATE books SET file_path = ?1 WHERE id = ?2", rusqlite::params![a.file_path, b.id])
+        .unwrap();
+
+    lib.remove(a.id).unwrap();
+    assert!(Path::new(&a.file_path).exists(), "B's file survives A's removal");
+    assert!(lib.get(b.id).unwrap().is_some());
+}

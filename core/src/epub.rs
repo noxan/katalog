@@ -223,6 +223,13 @@ pub struct EpubEdit<'a> {
 /// rbook's editor preserves every other resource and keeps the OCF invariants
 /// valid for EPUB 2 and 3 (mimetype-first/stored, refreshed dcterms:modified).
 pub fn write_metadata(path: &Path, edit: &EpubEdit) -> Result<(), String> {
+    let tmp = write_metadata_temp(path, edit)?;
+    std::fs::rename(&tmp, path).map_err(|e| cleanup(&tmp, format!("replace epub: {e}")))
+}
+
+/// Like `write_metadata`, but leaves the original untouched and returns the
+/// temp sibling holding the edited epub; the caller renames or deletes it.
+pub fn write_metadata_temp(path: &Path, edit: &EpubEdit) -> Result<std::path::PathBuf, String> {
     let mut epub = rbook::Epub::open(path).map_err(|e| format!("open epub: {e}"))?;
 
     // Cover: remove takes precedence; otherwise replace an existing cover's bytes
@@ -317,15 +324,13 @@ pub fn write_metadata(path: &Path, edit: &EpubEdit) -> Result<(), String> {
         }
     }
 
-    // Atomic: write to a sibling temp file, then rename over the original.
-    let tmp = path.with_extension("epub.tmp");
+    let tmp = temp_sibling(path);
     editor
         .modified_now()
         .write()
         .save(&tmp)
-        .map_err(|e| format!("save epub: {e}"))?;
-    std::fs::rename(&tmp, path).map_err(|e| format!("replace epub: {e}"))?;
-    Ok(())
+        .map_err(|e| cleanup(&tmp, format!("save epub: {e}")))?;
+    Ok(tmp)
 }
 
 /// Give the cover a plain filename when its manifest href is percent-encoded
@@ -346,14 +351,30 @@ pub fn normalize_cover(path: &Path) -> Result<bool, String> {
     };
     let name = format!("katalog-cover.{}", cover_ext(&bytes));
     // `cover_image` unmarks the old entry and repoints the EPUB 2 cover meta.
-    let tmp = path.with_extension("epub.tmp");
+    let tmp = temp_sibling(path);
     epub.edit()
         .cover_image((name.as_str(), bytes))
         .write()
         .save(&tmp)
-        .map_err(|e| format!("save epub: {e}"))?;
-    std::fs::rename(&tmp, path).map_err(|e| format!("replace epub: {e}"))?;
+        .map_err(|e| cleanup(&tmp, format!("save epub: {e}")))?;
+    std::fs::rename(&tmp, path).map_err(|e| cleanup(&tmp, format!("replace epub: {e}")))?;
     Ok(true)
+}
+
+/// A unique temp path next to `path` (same volume, so the rename is atomic).
+/// Unique per process and call, so concurrent edits never share a temp file.
+fn temp_sibling(path: &Path) -> std::path::PathBuf {
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".{}.{n}.tmp", std::process::id()));
+    path.with_file_name(name)
+}
+
+/// Drop a failed temp file and pass the error through.
+fn cleanup(tmp: &Path, err: String) -> String {
+    let _ = std::fs::remove_file(tmp);
+    err
 }
 
 /// Extension for a cover image, sniffed from its bytes so the epub manifest's

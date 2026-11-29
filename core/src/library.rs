@@ -102,6 +102,10 @@ pub enum ImportOutcome {
 #[derive(uniffi::Object)]
 pub struct Library {
     conn: Mutex<Connection>,
+    /// Serializes every mutation (file + row together) so overlapping tasks
+    /// can't pick the same free path or interleave a move with an edit.
+    /// Separate from `conn`, which stays short-held for plain reads.
+    write: Mutex<()>,
     books_dir: PathBuf,
     covers_dir: PathBuf,
 }
@@ -155,6 +159,7 @@ impl Library {
         normalize_stored_authors(&conn)?;
         Ok(Arc::new(Library {
             conn: Mutex::new(conn),
+            write: Mutex::new(()),
             books_dir,
             covers_dir,
         }))
@@ -165,6 +170,8 @@ impl Library {
     ///   When false, the library references the file in place.
     /// - `organize`: when copying, sort into `Author/Title/` folders.
     pub fn import(&self, epub_path: String, copy: bool, organize: bool) -> Result<Book, KatalogError> {
+        // Held across the parse too: simplest, and an import is one logical write.
+        let _w = self.write_lock();
         let src = PathBuf::from(&epub_path);
         let meta = epub::parse(&src)?;
         self.index_parsed(meta, &src, copy, organize)
@@ -235,7 +242,10 @@ impl Library {
         let mut touched = 0;
         for (id, path, isbn, pages) in rows {
             let path = Path::new(&path);
-            // The lock is not held while parsing, so the UI stays responsive.
+            // Parse and update under the write lock so a user edit can't land
+            // in between and be overwritten. Per row, so the UI (reads, edits)
+            // only ever waits for one parse.
+            let _w = self.write_lock();
             let parsed = if pages == 0 { epub::parse(path) } else { epub::parse_metadata(path) };
             let Ok(meta) = parsed else { continue };
             // Only repair a stored non-ISBN (old rows hold the package uuid).
@@ -305,6 +315,8 @@ impl Library {
 
         let mut out = Vec::with_capacity(epub_paths.len());
         for path in epub_paths {
+            // Per file, so a long batch doesn't starve edits between files.
+            let _w = self.write_lock();
             let src = PathBuf::from(&path);
             let meta = match epub::parse(&src) {
                 Ok(meta) => meta,
@@ -341,6 +353,7 @@ impl Library {
     /// and the epub only if it lives inside the library folder); files
     /// referenced in place are left untouched.
     pub fn remove(&self, id: i64) -> Result<(), KatalogError> {
+        let _w = self.write_lock();
         let book = self.get(id)?;
         {
             let conn = self.lock();
@@ -353,8 +366,15 @@ impl Library {
 
         if let Some(b) = book {
             let fp = PathBuf::from(&b.file_path);
+            // A book imported into the freed path since the caller trashed the
+            // file owns it now.
+            let reused: bool = self.lock().query_row(
+                "SELECT EXISTS(SELECT 1 FROM books WHERE file_path = ?1 AND id <> ?2)",
+                rusqlite::params![b.file_path, id],
+                |r| r.get(0),
+            )?;
             // Never delete outside the library (in-place imports live elsewhere).
-            if fp.starts_with(&self.books_dir) {
+            if fp.starts_with(&self.books_dir) && !reused {
                 let _ = fs::remove_file(&fp);
                 self.prune_empty_dirs(fp.parent().map(Path::to_path_buf));
             }
@@ -366,6 +386,7 @@ impl Library {
     /// file's Author/Title path in sync (organized libraries only), refresh the
     /// cached cover if a new one was given, and update the index row.
     pub fn update(&self, id: i64, edit: BookEdit) -> Result<Book, KatalogError> {
+        let _w = self.write_lock();
         let book = self
             .get(id)?
             .ok_or_else(|| KatalogError::Message(format!("no book with id {id}")))?;
@@ -378,6 +399,7 @@ impl Library {
         let new_path = self
             .reorganized_path(&file_path, &edit)
             .filter(|p| *p != file_path);
+        let mut case_only = false;
         if let Some(new_path) = &new_path {
             // A case-only change ("Competition" → "competition") resolves to
             // the book's own file on a case-insensitive volume; that is a
@@ -386,6 +408,7 @@ impl Library {
                 (fs::canonicalize(new_path), fs::canonicalize(&file_path)),
                 (Ok(a), Ok(b)) if a == b
             );
+            case_only = own;
             if new_path.exists() && !own {
                 return Err(KatalogError::Message(format!(
                     "a file already exists at {}",
@@ -394,9 +417,12 @@ impl Library {
             }
         }
 
-        // 2. Write metadata (and any new cover) back into the epub itself.
+        // 2. Write metadata (and any new cover) into a temp copy of the epub.
+        // It replaces the original only once the row is updated, so a failure
+        // leaves file and row both as they were.
+        let mut temp = None;
         if book.format == "epub" {
-            epub::write_metadata(&file_path, &epub::EpubEdit {
+            temp = Some(epub::write_metadata_temp(&file_path, &epub::EpubEdit {
                 title: &edit.title,
                 authors: &authors,
                 publisher: nonempty(&edit.publisher),
@@ -407,43 +433,47 @@ impl Library {
                 series_index: edit.series_index,
                 cover: edit.cover.as_deref(),
                 remove_cover: edit.remove_cover,
-            })?;
+            })?);
         }
 
-        // Reorganize the managed file to match a changed title/author.
+        // Reorganize the managed file to match a changed title/author. The
+        // file itself moves after the row update (below).
+        let orig_path = file_path.clone();
+        let mut moved = false;
         if let Some(new_path) = new_path {
-            fs::create_dir_all(new_path.parent().unwrap_or(&self.books_dir))?;
-            fs::rename(&file_path, &new_path)?;
-            self.prune_empty_dirs(file_path.parent().map(Path::to_path_buf));
+            if let Err(e) = fs::create_dir_all(new_path.parent().unwrap_or(&self.books_dir)) {
+                if let Some(t) = &temp {
+                    let _ = fs::remove_file(t);
+                }
+                return Err(e.into());
+            }
+            moved = true;
             file_path = new_path;
         }
 
         // 3. Refresh the cached cover file the UI reads, and its indexed path.
         // A new cover is written under a content-versioned name so cover_path
         // actually changes — otherwise SwiftUI sees an unchanged path and the
-        // grid keeps showing the stale image.
-        let cover_path = if edit.remove_cover {
-            if let Some(old) = &book.cover_path {
-                let _ = fs::remove_file(old);
-            }
-            None
-        } else if let Some(bytes) = &edit.cover {
-            let p = self.covers_dir.join(cover_name(id, bytes));
-            fs::write(&p, bytes)?;
-            if let Some(old) = &book.cover_path {
-                if old.as_str() != p.to_string_lossy() {
-                    let _ = fs::remove_file(old);
-                }
-            }
-            Some(p.to_string_lossy().into_owned())
-        } else {
-            book.cover_path.clone()
-        };
+        // grid keeps showing the stale image. The old cover is deleted only
+        // once the row is updated, so a failure leaves the old one in place.
+        let mut new_cover = None;
+        let applied = (|| -> Result<Option<String>, KatalogError> {
+            let cover_path = if edit.remove_cover {
+                None
+            } else if let Some(bytes) = &edit.cover {
+                let p = self.covers_dir.join(cover_name(id, bytes));
+                fs::write(&p, bytes)?;
+                new_cover = Some(p.clone());
+                Some(p.to_string_lossy().into_owned())
+            } else {
+                book.cover_path.clone()
+            };
 
-        // 4. Update the index row.
-        {
-            let conn = self.lock();
-            conn.execute(
+            // 4. Update the index row, and commit only once the file is in
+            // place, so a failed rename can't leave the row pointing nowhere.
+            let mut conn = self.lock();
+            let tx = conn.transaction()?;
+            tx.execute(
                 "UPDATE books SET title=?1, authors=?2, series=?3, series_index=?4, publisher=?5,
                      isbn=?6, language=?7, description=?8, cover_path=?9, file_path=?10
                  WHERE id=?11",
@@ -461,6 +491,57 @@ impl Library {
                     id,
                 ],
             )?;
+            // A case-only rename must go through the original's own name:
+            // renaming over it would keep the old casing on APFS.
+            if moved && (case_only || temp.is_none()) {
+                fs::rename(&orig_path, &file_path)?;
+            }
+            if let Some(t) = &temp {
+                if let Err(e) = fs::rename(t, &file_path) {
+                    if moved && case_only {
+                        let _ = fs::rename(&file_path, &orig_path);
+                    }
+                    return Err(e.into());
+                }
+            }
+            if let Err(e) = tx.commit() {
+                // Undo the placement; the row still names the original. With a
+                // temp placed at a new path the original is still intact, so
+                // drop the edited copy rather than rename it over the original.
+                if moved && temp.is_some() && !case_only {
+                    let _ = fs::remove_file(&file_path);
+                } else if moved {
+                    let _ = fs::rename(&file_path, &orig_path);
+                }
+                return Err(e.into());
+            }
+            if temp.is_some() && moved && !case_only {
+                let _ = fs::remove_file(&orig_path);
+            }
+            Ok(cover_path)
+        })();
+        let cover_path = match applied {
+            Ok(c) => c,
+            Err(e) => {
+                // The transaction rolled back: the original stays in place.
+                if let Some(t) = &temp {
+                    let _ = fs::remove_file(t);
+                }
+                if let Some(p) = &new_cover {
+                    if book.cover_path.as_deref() != Some(&*p.to_string_lossy()) {
+                        let _ = fs::remove_file(p);
+                    }
+                }
+                return Err(e);
+            }
+        };
+        if moved {
+            self.prune_empty_dirs(orig_path.parent().map(Path::to_path_buf));
+        }
+        if let Some(old) = &book.cover_path {
+            if cover_path.as_ref() != Some(old) {
+                let _ = fs::remove_file(old);
+            }
         }
 
         self.get(id)?
@@ -472,6 +553,7 @@ impl Library {
     /// place are left alone. Returns one message per book that could not be
     /// moved; those stay where they are. Reopen the library on `new_dir` after.
     pub fn move_books(&self, new_dir: String) -> Result<Vec<String>, KatalogError> {
+        let _w = self.write_lock();
         let new_dir = PathBuf::from(new_dir);
         let mut failed = Vec::new();
         for book in self.list()? {
@@ -484,12 +566,23 @@ impl Library {
                 // rename fails across volumes; copy then delete covers that.
                 if fs::rename(&old, &dest).is_err() {
                     fs::copy(&old, &dest)?;
-                    fs::remove_file(&old)?;
+                    // Don't leave a copy the restore scan would index as a duplicate.
+                    if let Err(e) = fs::remove_file(&old) {
+                        let _ = fs::remove_file(&dest);
+                        return Err(e.into());
+                    }
                 }
-                self.lock().execute(
+                let updated = self.lock().execute(
                     "UPDATE books SET file_path = ?1 WHERE id = ?2",
                     rusqlite::params![dest.to_string_lossy(), book.id],
-                )?;
+                );
+                if let Err(e) = updated {
+                    // Put the file back so the row's path still exists.
+                    if fs::rename(&dest, &old).is_err() && fs::copy(&dest, &old).is_ok() {
+                        let _ = fs::remove_file(&dest);
+                    }
+                    return Err(e.into());
+                }
                 Ok(dest)
             })();
             match moved {
@@ -602,6 +695,7 @@ impl Library {
         let authors = normalize_authors(meta.authors);
         let author = authors.first().map(String::as_str).unwrap_or("Unknown");
 
+        let mut copied = None;
         let file_path = if copy {
             let dest = if organize {
                 // "Author/Title - Author.ext" — self-describing, and different
@@ -622,13 +716,14 @@ impl Library {
             // Best effort, managed copies only: a file imported in place is the
             // user's and stays untouched.
             let _ = epub::normalize_cover(&dest);
+            copied = Some(dest.clone());
             dest
         } else {
             src.to_path_buf()
         };
 
         // Insert first to get the id, then cache the cover keyed by id.
-        let id = {
+        let inserted = (|| -> Result<i64, rusqlite::Error> {
             let conn = self.lock();
             conn.execute(
                 "INSERT INTO books
@@ -647,22 +742,37 @@ impl Library {
                     meta.page_count,
                 ],
             )?;
-            conn.last_insert_rowid()
+            Ok(conn.last_insert_rowid())
+        })();
+        let id = match inserted {
+            Ok(id) => id,
+            Err(e) => {
+                // Don't leave an unindexed copy behind.
+                if let Some(c) = &copied {
+                    let _ = fs::remove_file(c);
+                }
+                return Err(e.into());
+            }
         };
 
         if let Some(bytes) = &meta.cover {
             // Content-versioned name (see cover_name) — one scheme shared with edits.
+            // Best effort: a missing cover must not fail an import that already indexed.
             let p = self.covers_dir.join(cover_name(id, bytes));
-            fs::write(&p, bytes)?;
-            let conn = self.lock();
-            conn.execute(
-                "UPDATE books SET cover_path = ?1 WHERE id = ?2",
-                rusqlite::params![p.to_string_lossy(), id],
-            )?;
+            if fs::write(&p, bytes).is_ok() {
+                let _ = self.lock().execute(
+                    "UPDATE books SET cover_path = ?1 WHERE id = ?2",
+                    rusqlite::params![p.to_string_lossy(), id],
+                );
+            }
         }
 
         self.get(id)?
             .ok_or_else(|| KatalogError::Message("book vanished after insert".into()))
+    }
+
+    fn write_lock(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.write.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Connection> {
