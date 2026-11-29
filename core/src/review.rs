@@ -27,6 +27,9 @@ pub enum ReviewKind {
     /// A book Wikidata lists in a series, found by an online lookup. Applying
     /// sets the series, and the number if the book has none.
     SeriesFound,
+    /// Books without a series by an author whose other books mostly have one.
+    /// Applying sets the series; the card starts ungrouped, book by book.
+    SeriesSibling,
     /// Books with no usable title or author, as one group.
     MissingIdentity,
     /// One book without a cover.
@@ -93,7 +96,11 @@ pub fn suggest_with(books: &[Book], online: &[OnlineSeries]) -> Vec<ReviewSugges
     out.extend(author_splits(books));
     out.extend(series_names(books));
     out.extend(found);
-    out.extend(series_in_titles(books, &taken));
+    let titled = series_in_titles(books, &taken);
+    let taken: Vec<i64> =
+        taken.into_iter().chain(titled.iter().flat_map(|s| s.items.iter().map(|i| i.book_id))).collect();
+    out.extend(series_siblings(books, online, &taken));
+    out.extend(titled);
     out.extend(series_junk(books));
     out.extend(missing(books));
     out
@@ -555,6 +562,41 @@ fn series_found(books: &[Book], online: &[OnlineSeries]) -> Vec<ReviewSuggestion
         .collect()
 }
 
+/// Books with no series by an author whose books mostly have one. Only a
+/// guess, so one card per author, started ungrouped. Books other cards claim
+/// and books known to stand alone count on neither side.
+fn series_siblings(books: &[Book], online: &[OnlineSeries], taken: &[i64]) -> Vec<ReviewSuggestion> {
+    let standalone: Vec<i64> = online.iter().filter(|o| o.standalone).map(|o| o.book_id).collect();
+    let mut authors: BTreeMap<String, (Vec<&str>, Vec<&Book>)> = BTreeMap::new();
+    for book in books.iter().filter(|b| !taken.contains(&b.id) && !standalone.contains(&b.id)) {
+        let Some(key) = book.authors.first().map(|a| author_key(a)).filter(|k| !k.is_empty()) else {
+            continue;
+        };
+        let entry = authors.entry(key).or_default();
+        if has_series(book) {
+            entry.0.push(book.series.as_deref().unwrap_or_default().trim());
+        } else {
+            entry.1.push(book);
+        }
+    }
+    authors
+        .into_iter()
+        .filter(|(_, (series, unset))| !series.is_empty() && !unset.is_empty() && series.len() * 3 >= unset.len())
+        .map(|(key, (series, unset))| {
+            let mut names: BTreeMap<&str, usize> = BTreeMap::new();
+            for name in series {
+                *names.entry(name).or_default() += 1;
+            }
+            ReviewSuggestion {
+                key: format!("sibling:{key}"),
+                kind: ReviewKind::SeriesSibling,
+                options: rank(names.into_iter()),
+                items: unset.into_iter().map(|b| item(b, "")).collect(),
+            }
+        })
+        .collect()
+}
+
 /// Whole values that name a kind of book, not a series.
 const JUNK_SERIES: [&str; 21] = [
     "novel", "novels", "a novel", "fiction", "book", "books", "ebook", "roman", "romane",
@@ -928,6 +970,85 @@ mod tests {
         assert!(same_person("Ben Aaronovitch".into(), "Ben Aaronovich".into()));
         assert!(!same_person("Terry Pratchett".into(), "Isaac Asimov".into()));
         assert!(!same_person("".into(), "".into()));
+    }
+
+    fn siblings(books: &[Book], online: &[OnlineSeries]) -> Vec<ReviewSuggestion> {
+        suggest_with(books, online).into_iter().filter(|s| s.kind == ReviewKind::SeriesSibling).collect()
+    }
+
+    fn many(author: &str, series: Option<&str>, from: i64, n: i64) -> Vec<Book> {
+        (from..from + n).map(|id| book(id, &format!("Title {id}"), &[author], series)).collect()
+    }
+
+    #[test]
+    fn suggests_the_series_for_the_rest_of_an_authors_books() {
+        let mut books = many("Ben Aaronovitch", Some("Rivers of London"), 1, 2);
+        books.extend(many("Ben Aaronovitch", None, 10, 6));
+        books.extend(many("Terry Pratchett", None, 20, 3));
+        let cards = siblings(&books, &[]);
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0].key, "sibling:benaaronovitch");
+        assert_eq!(cards[0].options, ["Rivers of London"]);
+        assert_eq!(cards[0].items.len(), 6);
+        assert!(cards[0].items.iter().all(|i| i.new_index.is_none() && i.current.is_empty()));
+    }
+
+    #[test]
+    fn leaves_prolific_authors_with_many_loose_books_alone() {
+        let mut books = many("Stephen King", Some("Dark Tower"), 1, 7);
+        books.extend(many("Stephen King", None, 10, 50));
+        assert!(siblings(&books, &[]).is_empty());
+        // Known standalones count on neither side, so what is left qualifies.
+        let standalone: Vec<_> = (10..50)
+            .map(|book_id| OnlineSeries { book_id, standalone: true, series: Vec::new() })
+            .collect();
+        let cards = siblings(&books, &standalone);
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0].items.len(), 10);
+    }
+
+    #[test]
+    fn books_in_other_cards_are_not_counted_or_suggested() {
+        let mut books = many("Ben Aaronovitch", Some("Rivers of London"), 1, 1);
+        books.extend(many("Ben Aaronovitch", None, 10, 4));
+        books.push(book(20, "Rivers 05 - Foxglove Summer", &["Ben Aaronovitch"], None));
+        let found = [online(10, &[("Q1", &["Rivers of London"], Some(2.0))])];
+        let cards = siblings(&books, &found);
+        let ids: Vec<_> = cards[0].items.iter().map(|i| i.book_id).collect();
+        assert_eq!(ids, [11, 12, 13]);
+        // Without the claimed books the ratio fails: 1 series vs 8 loose.
+        let mut books = many("Ben Aaronovitch", Some("Rivers of London"), 1, 1);
+        books.extend(many("Ben Aaronovitch", None, 10, 3));
+        books.extend(many("Ben Aaronovitch", None, 30, 10));
+        let claimed: Vec<_> = (30..40).map(|id| online(id, &[("Q1", &["Rivers of London"], None)])).collect();
+        assert_eq!(siblings(&books, &claimed).len(), 1);
+        assert!(siblings(&books, &[]).is_empty());
+    }
+
+    #[test]
+    fn only_the_first_author_counts_and_junk_is_no_evidence() {
+        let mut books = vec![
+            book(1, "A", &["Ben Aaronovitch"], None),
+            book(2, "B", &["Someone Else", "Ben Aaronovitch"], Some("Rivers of London")),
+            book(3, "C", &["Ben Aaronovitch"], Some("NOVEL")),
+            book(4, "D", &["Ben Aaronovitch"], Some("Novels")),
+        ];
+        assert!(siblings(&books, &[]).is_empty());
+        // The junk-series books are themselves candidates once there is evidence.
+        books.push(book(5, "E", &["Ben Aaronovitch"], Some("Rivers of London")));
+        let ids: Vec<_> = siblings(&books, &[])[0].items.iter().map(|i| i.book_id).collect();
+        assert_eq!(ids, [1, 3, 4]);
+    }
+
+    #[test]
+    fn offers_every_series_of_the_author_most_used_first() {
+        let mut books = many("Terry Pratchett", Some("Discworld"), 1, 3);
+        books.extend(many("Terry Pratchett", Some("Johnny Maxwell"), 10, 1));
+        books.extend(many("Terry Pratchett", Some("Discworld"), 20, 0));
+        books.extend(many("Terry Pratchett", Some("Long Earth"), 30, 2));
+        books.extend(many("Terry Pratchett", None, 40, 2));
+        let cards = siblings(&books, &[]);
+        assert_eq!(cards[0].options, ["Discworld", "Long Earth", "Johnny Maxwell"]);
     }
 
     #[test]
