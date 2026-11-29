@@ -145,22 +145,31 @@ final class KindleWatcher: NSObject, ObservableObject {
             }
             guard total > 0 else { return }
             var done = 0
+            var pending = Set<String>()
+            var sinceFlush = 0
+            // Coalesce main-queue hops: one per ~50 files, plus a final flush.
+            func flush() {
+                let batch = pending, currentDone = done
+                pending = []; sinceFlush = 0
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.scanGeneration == generation else {
+                        Self.log.info("scan result ignored as stale")
+                        return
+                    }
+                    self.deviceKeys.formUnion(batch)
+                    self.scanProgress = (currentDone, total)
+                    if currentDone == total {
+                        self.scanning = false
+                        Self.log.info("scan complete: files=\(total) unique keys=\(self.deviceKeys.count)")
+                    }
+                }
+            }
             for (device, files) in scans {
                 self.scanKeys(device, files: files) { keys in
                     done += 1
-                    let currentDone = done
-                    DispatchQueue.main.async { [weak self] in
-                        guard let self, self.scanGeneration == generation else {
-                            Self.log.info("scan result ignored as stale")
-                            return
-                        }
-                        self.deviceKeys.formUnion(keys)
-                        self.scanProgress = (currentDone, total)
-                        if currentDone == total {
-                            self.scanning = false
-                            Self.log.info("scan complete: files=\(total) unique keys=\(self.deviceKeys.count)")
-                        }
-                    }
+                    sinceFlush += 1
+                    pending.formUnion(keys)
+                    if sinceFlush >= 50 || done == total { flush() }
                 }
             }
         }
@@ -209,6 +218,7 @@ final class KindleWatcher: NSObject, ObservableObject {
         var fresh: [String: CacheEntry] = [:]
         var dirty = false
         var changesSinceSave = 0
+        var lastSave = Date()
         var cacheHits = 0
         var parsed = 0
         var failures = 0
@@ -257,11 +267,12 @@ final class KindleWatcher: NSObject, ObservableObject {
             fresh[key] = entry
             publish(Set(entry.keys))
 
-            // Preserve useful work during a first scan rather than waiting for
-            // every MOBI parser invocation to finish.
-            if changesSinceSave >= 10 {
+            // Preserve useful work during a first scan, but each save rewrites
+            // the whole index over USB, so checkpoint sparingly.
+            if changesSinceSave >= 200 || Date().timeIntervalSince(lastSave) >= 10 {
                 save()
                 changesSinceSave = 0
+                lastSave = Date()
             }
         }
         if dirty || fresh.count != old.count { save() }
