@@ -102,6 +102,10 @@ pub enum ImportOutcome {
 #[derive(uniffi::Object)]
 pub struct Library {
     conn: Mutex<Connection>,
+    /// Serializes every mutation (file + row together) so overlapping tasks
+    /// can't pick the same free path or interleave a move with an edit.
+    /// Separate from `conn`, which stays short-held for plain reads.
+    write: Mutex<()>,
     books_dir: PathBuf,
     covers_dir: PathBuf,
 }
@@ -155,6 +159,7 @@ impl Library {
         normalize_stored_authors(&conn)?;
         Ok(Arc::new(Library {
             conn: Mutex::new(conn),
+            write: Mutex::new(()),
             books_dir,
             covers_dir,
         }))
@@ -165,6 +170,8 @@ impl Library {
     ///   When false, the library references the file in place.
     /// - `organize`: when copying, sort into `Author/Title/` folders.
     pub fn import(&self, epub_path: String, copy: bool, organize: bool) -> Result<Book, KatalogError> {
+        // Held across the parse too: simplest, and an import is one logical write.
+        let _w = self.write_lock();
         let src = PathBuf::from(&epub_path);
         let meta = epub::parse(&src)?;
         self.index_parsed(meta, &src, copy, organize)
@@ -244,6 +251,7 @@ impl Library {
                 Some(old) => epub::isbn_from(old).or(meta.isbn),
                 None => isbn.clone(),
             };
+            let _w = self.write_lock();
             touched += self.lock().execute(
                 "UPDATE books SET
                     backfill_pending = 0,
@@ -305,6 +313,8 @@ impl Library {
 
         let mut out = Vec::with_capacity(epub_paths.len());
         for path in epub_paths {
+            // Per file, so a long batch doesn't starve edits between files.
+            let _w = self.write_lock();
             let src = PathBuf::from(&path);
             let meta = match epub::parse(&src) {
                 Ok(meta) => meta,
@@ -341,6 +351,7 @@ impl Library {
     /// and the epub only if it lives inside the library folder); files
     /// referenced in place are left untouched.
     pub fn remove(&self, id: i64) -> Result<(), KatalogError> {
+        let _w = self.write_lock();
         let book = self.get(id)?;
         {
             let conn = self.lock();
@@ -366,6 +377,7 @@ impl Library {
     /// file's Author/Title path in sync (organized libraries only), refresh the
     /// cached cover if a new one was given, and update the index row.
     pub fn update(&self, id: i64, edit: BookEdit) -> Result<Book, KatalogError> {
+        let _w = self.write_lock();
         let book = self
             .get(id)?
             .ok_or_else(|| KatalogError::Message(format!("no book with id {id}")))?;
@@ -493,6 +505,7 @@ impl Library {
     /// place are left alone. Returns one message per book that could not be
     /// moved; those stay where they are. Reopen the library on `new_dir` after.
     pub fn move_books(&self, new_dir: String) -> Result<Vec<String>, KatalogError> {
+        let _w = self.write_lock();
         let new_dir = PathBuf::from(new_dir);
         let mut failed = Vec::new();
         for book in self.list()? {
@@ -704,6 +717,10 @@ impl Library {
 
         self.get(id)?
             .ok_or_else(|| KatalogError::Message("book vanished after insert".into()))
+    }
+
+    fn write_lock(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.write.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Connection> {
