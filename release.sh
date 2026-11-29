@@ -36,7 +36,7 @@ Then the release notes in Markdown for end users: '### Added', '### Changed',
 merging related commits. Skip refactors, tests, build and release tooling.
 
 Commits:
-$log")
+$log" </dev/null)
 kind=$(head -1 <<<"$out" | tr -d '[:space:]*`' | tr '[:upper:]' '[:lower:]')
 notes=$(tail -n +3 <<<"$out")
 [[ -n "$notes" ]] || die "AI returned no notes: $out"
@@ -49,7 +49,7 @@ version=${VERSION:-$(bump "$latest" "$kind")}
 git rev-parse -q --verify "v$version" >/dev/null && die "tag v$version already exists"
 
 printf '\n%s → v%s (%s)\n\n%s\n\n' "v$latest" "$version" "$kind" "$notes"
-read -rp "Build, tag and publish v$version? [y/N] " ok
+read -rp "Build, tag and publish v$version? [y/N] " ok || true
 [[ "$ok" == [yY] ]] || die "aborted"
 
 build=$(/usr/libexec/PlistBuddy -c "Print CFBundleVersion" "$PLIST")
