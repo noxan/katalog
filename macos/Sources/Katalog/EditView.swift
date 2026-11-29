@@ -13,6 +13,10 @@ struct EditView: View {
     let book: Book
     /// Called with the saved book so the detail view can refresh in place.
     var onSaved: (Book) -> Void
+    /// The book `delta` places away in the caller's order, if any (⌘[ / ⌘]).
+    var neighbor: (Int) -> Book? = { _ in nil }
+    /// Move the editor to another book; the caller re-keys this view.
+    var onOpen: (Book) -> Void = { _ in }
 
     @State private var title: String
     @State private var authors: [String]
@@ -51,8 +55,11 @@ struct EditView: View {
     enum Field: Hashable { case author, title, series, publisher, isbn, language, description }
     private let initialFocus: Field?
 
-    init(book: Book, focus: Field? = nil, onSaved: @escaping (Book) -> Void) {
+    init(book: Book, focus: Field? = nil, neighbor: @escaping (Int) -> Book? = { _ in nil },
+         onOpen: @escaping (Book) -> Void = { _ in }, onSaved: @escaping (Book) -> Void) {
         self.book = book
+        self.neighbor = neighbor
+        self.onOpen = onOpen
         self.initialFocus = focus
         self.onSaved = onSaved
         _title = State(initialValue: book.title)
@@ -103,6 +110,17 @@ struct EditView: View {
         }
         .padding(Theme.spacing * 1.4)
         .frame(width: 540)
+        .background {
+            // Hidden buttons carry the shortcuts; disabled at either end of the list.
+            Group {
+                Button("Previous Book") { go(-1) }.keyboardShortcut("[", modifiers: .command)
+                    .disabled(neighbor(-1) == nil)
+                Button("Next Book") { go(1) }.keyboardShortcut("]", modifiers: .command)
+                    .disabled(neighbor(1) == nil)
+            }
+            .opacity(0).allowsHitTesting(false)
+            .disabled(saving || title.trimmingCharacters(in: .whitespaces).isEmpty)
+        }
         .interactiveDismissDisabled(dirty)
         .confirmationDialog("Discard changes?", isPresented: $confirmingDiscard) {
             Button("Discard", role: .destructive) { dismiss() }
@@ -408,7 +426,14 @@ struct EditView: View {
 
     // MARK: Save
 
-    private func save() {
+    /// Save pending edits, then switch the editor to `next`.
+    private func go(_ delta: Int) {
+        guard let next = neighbor(delta) else { return }
+        if dirty { save(then: next) } else { onOpen(next) }
+    }
+
+    /// Saves and closes, or, with `next`, moves the editor on to that book instead.
+    private func save(then next: Book? = nil) {
         let edit = BookEdit(
             title: title.trimmingCharacters(in: .whitespaces),
             authors: parsedAuthors,
@@ -427,7 +452,7 @@ struct EditView: View {
             do {
                 let saved = try await store.update(book, edit)
                 onSaved(saved)
-                dismiss()
+                if let next { onOpen(next) } else { dismiss() }
             } catch {
                 NSLog("Katalog: save failed for \(book.filePath): \(error)")
                 self.error = "Couldn't save: \(error.localizedDescription)"

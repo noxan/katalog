@@ -49,7 +49,8 @@ struct DetailView: View {
             if let updated = try? await store.cachePageCount(book), book.id == id { book = updated }
         }
         .sheet(isPresented: $editing) {
-            EditView(book: book, focus: editFocus) { book = $0 }
+            EditView(book: book, focus: editFocus, neighbor: neighbor, onOpen: { book = $0 }) { book = $0 }
+                .id(book.id)
         }
         .confirmationDialog("Remove \(book.title)?", isPresented: $confirmingRemoval) {
             Button("Remove", role: .destructive) {
@@ -229,9 +230,13 @@ struct DetailView: View {
     /// author boundaries in the order they are displayed.
     private var index: Int? { ordered.firstIndex { $0.id == book.id } }
 
+    private func neighbor(_ delta: Int) -> Book? {
+        guard let i = index, ordered.indices.contains(i + delta) else { return nil }
+        return ordered[i + delta]
+    }
+
     private func step(_ delta: Int) {
-        guard let i = index, ordered.indices.contains(i + delta) else { return }
-        book = ordered[i + delta]
+        if let next = neighbor(delta) { book = next }
     }
 
     /// Prev/next book, docked to the dialog's left (-1) and right (1) edges.
