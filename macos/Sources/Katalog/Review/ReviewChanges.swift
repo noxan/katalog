@@ -23,7 +23,8 @@ extension ReviewSuggestion {
     /// card. `nil` when the book already matches or the kind has nothing to write.
     func edit(for item: ReviewItem, book: Book, keep: String) -> BookEdit? {
         let keep = keep.trimmingCharacters(in: .whitespaces)
-        guard !keep.isEmpty else { return nil }
+        // Clearing needs no name.
+        guard !keep.isEmpty || kind == .seriesJunk else { return nil }
         var title = book.title, authors = book.authors
         var series = book.series, index = book.seriesIndex
         switch kind {
@@ -42,7 +43,24 @@ extension ReviewSuggestion {
         case .seriesInTitle:
             title = item.newTitle ?? title
             series = keep
-            index = index ?? item.newIndex
+            index = Self.index(book, into: series, item.newIndex)
+        case .seriesFound:
+            // Only a book still as it was: its series as recorded on the card,
+            // or none/junk when the card has none.
+            let now = (book.series ?? "").trimmingCharacters(in: .whitespaces)
+            guard now == item.current || item.current.isEmpty && isJunkSeriesName(name: now) else { return nil }
+            // A series the book already has stays as spelled; it only gains the number.
+            series = item.current.isEmpty ? keep : book.series
+            index = Self.index(book, into: series, item.newIndex)
+        case .seriesSibling:
+            // Only a book still as it was: with no series, or the junk one named.
+            guard (book.series ?? "").trimmingCharacters(in: .whitespaces) == item.current else { return nil }
+            series = keep
+            index = Self.index(book, into: series, nil)
+        case .seriesJunk:
+            guard (book.series ?? "").trimmingCharacters(in: .whitespaces) == item.current else { return nil }
+            series = nil
+            index = nil
         case .missingIdentity, .missingCover:
             return nil
         }
@@ -76,6 +94,15 @@ extension ReviewSuggestion {
             out.append(.init(field: "Series", from: old, to: new, alreadySet: true))
         }
         return out
+    }
+
+    /// The number the book gets in `series`: its own when the series stays,
+    /// otherwise the new one: a number belongs to the series it was written for.
+    /// A book without a series has no number of its own (Calibre writes 1.0).
+    private static func index(_ book: Book, into series: String?, _ new: Double?) -> Double? {
+        let old = (book.series ?? "").trimmingCharacters(in: .whitespaces)
+        if old.isEmpty { return new }
+        return old.caseInsensitiveCompare(series ?? "") == .orderedSame ? book.seriesIndex ?? new : new
     }
 
     private static func seriesLabel(_ name: String?, _ index: Double?) -> String {

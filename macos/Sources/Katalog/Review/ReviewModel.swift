@@ -22,6 +22,12 @@ final class ReviewModel: ObservableObject {
     private let cache = LookupCache(root: LibraryStore.appRoot)
     @Published private(set) var lookingUp = false
 
+    /// Progress of the Wikidata series lookup while it runs, and why it stopped early.
+    @Published private(set) var seriesProgress: (done: Int, total: Int)?
+    @Published private(set) var seriesNote: String?
+    private let series = SeriesLookup(root: LibraryStore.appRoot)
+    private var seriesTask: Task<Void, Never>?
+
     private static let skippedKey = "reviewSkipped"
 
     init() {
@@ -43,11 +49,13 @@ final class ReviewModel: ObservableObject {
         return suggestion.kind == .missingCover ? all.filter { $0.coverPath != nil } : all
     }
 
-    func refresh(from store: LibraryStore) async {
+    /// `cancellable`: a cancelled caller (the view going away) drops the result.
+    /// The series lookup's last refresh opts out, so Stop still shows what was found.
+    func refresh(from store: LibraryStore, cancellable: Bool = true) async {
         // A card being applied settles the list itself, in one step.
         guard progress.isEmpty else { return }
-        let fresh = await store.reviewSuggestions()
-        guard !Task.isCancelled, progress.isEmpty else { return }
+        let fresh = await suggest(store)
+        guard !(cancellable && Task.isCancelled), progress.isEmpty else { return }
         withAnimation(Self.settle) { suggestions = fresh }
     }
 
@@ -65,6 +73,53 @@ final class ReviewModel: ObservableObject {
             if result.failed { return }
         }
     }
+
+    /// The core's suggestions with whatever Wikidata is already known to say,
+    /// read from the cache: no network.
+    private func suggest(_ store: LibraryStore) async -> [ReviewSuggestion] {
+        let skipped = Array(skipped)
+        let base = await store.reviewSuggestions(skipped: skipped)
+        let online = await series.known(seriesCandidates(base, store.books)).found
+        return online.isEmpty ? base : await store.reviewSuggestions(online: online, skipped: skipped)
+    }
+
+    /// Books that could gain a series: without one (or with a junk one), or
+    /// without a number. Each with its title minus any series part, which is
+    /// what a search should use.
+    private func seriesCandidates(_ base: [ReviewSuggestion], _ books: [Book]) -> [(book: Book, title: String)] {
+        let junk = Set(base.filter { $0.kind == .seriesJunk }.flatMap { $0.items.map(\.bookId) })
+        let titles = Dictionary(base.filter { $0.kind == .seriesInTitle }.flatMap(\.items).compactMap { item in
+            item.newTitle.map { (item.bookId, $0) }
+        }, uniquingKeysWith: { first, _ in first })
+        return books.filter { ($0.series ?? "").isEmpty || $0.seriesIndex == nil || junk.contains($0.id) }
+            .map { ($0, titles[$0.id] ?? $0.title) }
+    }
+
+    /// Ask Wikidata about the books not yet asked about, in the background.
+    /// Cards are rebuilt every 25 books and at the end, not per book.
+    func findSeries(in store: LibraryStore) {
+        guard seriesTask == nil else { return }
+        seriesNote = nil
+        seriesTask = Task {
+            let todo = await series.known(seriesCandidates(await store.reviewSuggestions(), store.books)).todo
+            for (n, item) in todo.enumerated() {
+                if Task.isCancelled { break }
+                seriesProgress = (n + 1, todo.count)
+                do {
+                    try await series.fetch(item.book, title: item.title)
+                } catch {
+                    if !Task.isCancelled { seriesNote = "Stopped. \(error.localizedDescription)" }
+                    break
+                }
+                if (n + 1) % 25 == 0 { await refresh(from: store) }
+            }
+            seriesProgress = nil
+            seriesTask = nil
+            await refresh(from: store, cancellable: false)
+        }
+    }
+
+    func stopSeries() { seriesTask?.cancel() }
 
     private static let settle = Animation.easeInOut(duration: 0.25)
 
@@ -124,7 +179,7 @@ final class ReviewModel: ObservableObject {
                 failed.append("\(title): \(error.localizedDescription)")
             }
         }
-        let fresh = await store.reviewSuggestions()
+        let fresh = await suggest(store)
         withAnimation(Self.settle) {
             progress[key] = nil
             if !failed.isEmpty { failures[key] = failed }

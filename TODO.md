@@ -39,8 +39,12 @@ From the November 2026 codebase review. IDs match the review discussion.
 
 - [ ] Online matches take the author name from the Open Library work, which
   can be in the original script ("村上春樹" for an English Murakami edition).
-- [ ] Series under unrelated names ("Der Hexer" / "Geralt-Saga") are not
-  detected; neither are junk series such as "Novels" or a publisher imprint.
+- [x] Junk series ("Novels", imprints) are offered for clearing; series are read
+  from more title shapes, found on Wikidata, and suggested from an author's other books.
+- [ ] Series under unrelated names ("Der Hexer" / "Geralt-Saga") are not merged.
+- [ ] Offline, an author's other books get a series only when at least a quarter
+  of them already carry it; "Find Series Online" covers the rest.
+- [ ] A card whose every book already has the change stays until the next refresh.
 - [ ] Applying a card to a referenced (not copied) book fails after a relaunch
   under the sandbox, same cause as U6. The card lists the books it could not change.
 - [ ] Exercise "Other…" and the failure list in the UI; only merging was run by hand.
