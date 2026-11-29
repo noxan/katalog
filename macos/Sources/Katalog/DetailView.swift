@@ -40,6 +40,8 @@ struct DetailView: View {
     #else
     private static let debugPeekNext = false
     #endif
+    @State private var hoverOrigin: CGPoint?   // first pointer position seen in a gutter since opening
+    @State private var hoverArmed = false      // set once the pointer has moved from it
     @State private var hoverSide = 0   // -1 / 1 while the pointer is over that gutter
     @State private var heroHeight: CGFloat = 0
     @State private var neighborTints: [Int64: Color] = [:]   // hero colors of the books beside this one
@@ -615,7 +617,19 @@ struct DetailView: View {
         .disabled(disabled)
         .opacity(disabled ? 0 : 1)
         .help(delta < 0 ? "Previous book" : "Next book")
-        .onHover { hoverSide = $0 ? delta : (hoverSide == delta ? 0 : hoverSide) }
+        // Ignore the pointer until it actually moves: clicking a tile at the grid's edge opens the
+        // card with the pointer already in a gutter, and that shouldn't trigger the peek.
+        .onContinuousHover(coordinateSpace: .global) { phase in
+            switch phase {
+            case .active(let p):
+                if !hoverArmed {
+                    if let o = hoverOrigin { hoverArmed = hypot(p.x - o.x, p.y - o.y) > 2 } else { hoverOrigin = p }
+                }
+                if hoverArmed { hoverSide = delta }
+            case .ended:
+                if hoverSide == delta { hoverSide = 0 }
+            }
+        }
         .animation(.easeOut(duration: 0.15), value: hoverSide)
     }
 
