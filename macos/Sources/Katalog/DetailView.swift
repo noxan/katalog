@@ -722,7 +722,7 @@ struct DetailView: View {
 
     private var readChrome: some View {
         HStack(spacing: 0) {
-            Button { edit() } label: { chromeIcon("pencil") }
+            Button { edit() } label: { chromeIcon("pencil.line") }
                 .buttonStyle(.plain)
                 .help("Edit metadata")
             Menu { menuItems } label: { chromeIcon("ellipsis") }
