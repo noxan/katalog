@@ -350,6 +350,10 @@ const NOT_NAMES: &[&str] = &["part", "teil", "folge", "chapter"];
 /// A range or a bundle covers several books, not one.
 const OMNIBUS_WORDS: &[&str] = &["omnibus", "complete", "collection", "box"];
 
+/// Words that dress a series name in a title suffix.
+const SUFFIX_FILLER: &[&str] =
+    &["a", "an", "the", "novel", "novella", "book", "story", "brand", "new", "of", "series", "saga"];
+
 struct InTitle {
     name: String,
     index: Option<f64>,
@@ -467,6 +471,12 @@ fn parse_series_title(book: &Book, library: &BTreeMap<String, BTreeMap<&str, Vec
                 .iter()
                 .map(|name| (name, name_words(name)))
                 .filter(|(_, w)| !w.is_empty() && w.iter().all(|w| tail_words.contains(w)))
+                // The tail is the series and its dressing ("The Brand New … Novella"),
+                // not a title of its own ("Star Wars: Thrawn").
+                .filter(|(_, w)| {
+                    let rest: Vec<_> = tail_words.iter().filter(|t| !w.contains(t)).collect();
+                    !rest.is_empty() && rest.iter().all(|t| SUFFIX_FILLER.contains(&t.as_str()))
+                })
                 .max_by_key(|(_, w)| w.len());
             if let (Some((name, _)), false) = (best, head.is_empty() || is_omnibus(tail)) {
                 return Some(InTitle { name: name.clone(), index: None, title: Some(head.into()) });
@@ -962,6 +972,17 @@ mod tests {
         assert_eq!(cards, [(ReviewKind::SeriesFound, vec![2]), (ReviewKind::SeriesFound, vec![4])]);
         assert_eq!(found[0].items[0].current, "Rivers of London");
         assert_eq!(found[1].items[0].current, "");
+    }
+
+    #[test]
+    fn a_title_suffix_must_be_the_series_and_its_dressing() {
+        let library = [book(9, "Thrawn", &["Frank Herbert"], Some("Thrawn"))];
+        assert_eq!(parsed("Star Wars: Thrawn", &library), None);
+        assert!(parsed("Foo: The Brand New Thrawn Novella", &library).is_some());
+        let rivers = [book(9, "Rivers of London", &["Frank Herbert"], Some("Rivers of London"))];
+        assert!(parsed("Winter's Gifts: The Brand New Rivers Of London Novella", &rivers).is_some());
+        let diaries = [book(9, "All Systems Red", &["Frank Herbert"], Some("The Murderbot Diaries"))];
+        assert!(parsed("Artificial Condition--The Murderbot Diaries", &diaries).is_some());
     }
 
     #[test]
