@@ -722,7 +722,12 @@ struct DetailView: View {
 
     private var readChrome: some View {
         HStack(spacing: 0) {
-            Button { edit() } label: { chromeIcon("pencil.line") }
+            // Text, like Contacts: macOS has no settled "edit" glyph.
+            Button { edit() } label: {
+                Text("Edit").font(.system(size: 13, weight: .semibold))
+                    .padding(.leading, 16).padding(.trailing, 6)
+                    .frame(height: 36).contentShape(Rectangle())
+            }
                 .buttonStyle(.plain)
                 .help("Edit metadata")
             Menu { menuItems } label: { chromeIcon("ellipsis") }
