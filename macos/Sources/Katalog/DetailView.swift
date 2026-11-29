@@ -34,6 +34,9 @@ struct DetailView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var confirmingRemoval = false
     @State private var heroTint = Self.neutralHero
+    @State private var hoverSide = 0   // -1 / 1 while the pointer is over that gutter
+    @State private var heroHeight: CGFloat = 0
+    @State private var neighborTints: [Int64: Color] = [:]   // hero colors of the books beside this one
 
     var body: some View {
         ZStack {
@@ -42,13 +45,18 @@ struct DetailView: View {
                 .contentShape(Rectangle())
                 .onTapGesture { cancel(thenClose: true) }
             GeometryReader { geo in
-                HStack(spacing: 0) {
-                    navButton(-1).frame(width: Self.gutter)
-                    card
-                        .frame(width: min(860, geo.size.width - 2 * Self.gutter), height: geo.size.height - 40)
-                    navButton(1).frame(width: Self.gutter)
+                let size = CGSize(width: min(860, geo.size.width - 2 * Self.gutter), height: geo.size.height - 40)
+                ZStack {
+                    peek(-1, size)
+                    peek(1, size)
+                    HStack(spacing: 0) {
+                        navButton(-1).frame(width: Self.gutter)
+                        card.frame(width: size.width, height: size.height)
+                        navButton(1).frame(width: Self.gutter)
+                    }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .clipped()   // the peeks run off the window edge
             }
         }
         .background { shortcuts }
@@ -65,6 +73,16 @@ struct DetailView: View {
             let path = book.coverPath
             let color = await Task.detached { path.flatMap { heroColor(forCover: $0) } }.value
             heroTint = color.map(Color.init(nsColor:)) ?? Self.neutralHero
+        }
+        .task(id: book.id) {
+            #if DEBUG
+            if CommandLine.arguments.contains("-KatalogPeekNext") { hoverSide = 1 }   // screenshot aid
+            #endif
+            for n in [neighbor(-1), neighbor(1)].compactMap({ $0 }) where neighborTints[n.id] == nil {
+                let path = n.coverPath
+                let color = await Task.detached { path.flatMap { heroColor(forCover: $0) } }.value
+                neighborTints[n.id] = color.map(Color.init(nsColor:)) ?? Self.neutralHero
+            }
         }
         .task(id: book.id) {
             let id = book.id
@@ -157,6 +175,7 @@ struct DetailView: View {
         .padding(.top, draft == nil ? 40 : 64)   // edit mode clears the chrome row
         .padding(.bottom, 40)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { heroHeight = $0 }
         .background(LinearGradient(colors: [heroTint.mix(with: .white, by: 0.12), heroTint],
                                    startPoint: .top, endPoint: .bottom)
             .animation(reduceMotion ? nil : .smooth(duration: 0.4), value: heroTint))
@@ -551,21 +570,47 @@ struct DetailView: View {
         return ordered[i + delta]
     }
 
-    /// Prev/next book, floating in the gutter left (-1) and right (1) of the card.
+    /// Prev/next: a thin curved chevron in the gutter (the whole strip is the target).
     private func navButton(_ delta: Int) -> some View {
         let i = index
         let disabled = delta < 0 ? (i ?? 0) <= 0
                                  : i.map { $0 >= ordered.count - 1 } ?? true
         return Button { go(delta) } label: {
-            Image(systemName: delta < 0 ? "chevron.left" : "chevron.right")
-                .font(.system(size: 16, weight: .semibold))
+            ChevronShape()
+                .stroke(.white.opacity(hoverSide == delta ? 0.9 : 0.45),
+                        style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
+                .frame(width: 14, height: 44)
+                .scaleEffect(x: delta < 0 ? -1 : 1)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .contentShape(Rectangle())
         }
-        .buttonStyle(.glass)
-        .buttonBorderShape(.circle)
-        .controlSize(.large)
+        .buttonStyle(.plain)
         .disabled(disabled)
         .opacity(disabled ? 0 : 1)
         .help(delta < 0 ? "Previous book" : "Next book")
+        .onHover { hoverSide = $0 ? delta : (hoverSide == delta ? 0 : hoverSide) }
+        .animation(.easeOut(duration: 0.15), value: hoverSide)
+    }
+
+    /// The neighbor's card peeking in beside this one while its gutter is hovered: its own hero
+    /// color over the dark lower section, same size and radius, 16pt away.
+    @ViewBuilder private func peek(_ delta: Int, _ size: CGSize) -> some View {
+        if let n = neighbor(delta) {
+            let shown = hoverSide == delta
+            VStack(spacing: 0) {
+                let tint = neighborTints[n.id] ?? Self.neutralHero
+                LinearGradient(colors: [tint.mix(with: .white, by: 0.12), tint], startPoint: .top, endPoint: .bottom)
+                    .frame(height: heroHeight)
+                Theme.bg
+            }
+            .frame(width: size.width, height: size.height)
+            .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+            .shadow(color: .black.opacity(0.35), radius: 30, y: 10)
+            .offset(x: CGFloat(delta) * (size.width + 16 + (shown || reduceMotion ? 0 : 40)))
+            .opacity(shown ? 1 : 0)
+            .animation(reduceMotion ? .easeInOut(duration: 0.2) : .spring(duration: 0.35), value: shown)
+            .allowsHitTesting(false)
+        }
     }
 
     private var closeButton: some View {
@@ -738,5 +783,16 @@ private extension View {
         textFieldStyle(.plain)
             .padding(.horizontal, 8).padding(.vertical, 4)
             .background(Color.primary.opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
+    }
+}
+
+/// Tall, thin, gently curved "⟩" for the prev/next gutters (mirrored for "⟨").
+private struct ChevronShape: Shape {
+    func path(in r: CGRect) -> Path {
+        var p = Path()
+        p.move(to: CGPoint(x: r.minX, y: r.minY))
+        p.addQuadCurve(to: CGPoint(x: r.maxX, y: r.midY), control: CGPoint(x: r.midX * 0.9, y: r.height * 0.3))
+        p.addQuadCurve(to: CGPoint(x: r.minX, y: r.maxY), control: CGPoint(x: r.midX * 0.9, y: r.height * 0.7))
+        return p
     }
 }
