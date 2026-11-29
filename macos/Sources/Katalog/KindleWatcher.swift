@@ -301,7 +301,11 @@ final class KindleWatcher: NSObject, ObservableObject {
     private func removeOrphanParts(in root: URL) {
         guard let names = try? FileManager.default.contentsOfDirectory(atPath: root.path) else { return }
         for name in names where name.hasPrefix(".") && name.hasSuffix(".mobi.part") {
-            try? FileManager.default.removeItem(at: root.appendingPathComponent(name))
+            let url = root.appendingPathComponent(name)
+            // A rescan can run mid-send; leave recent parts to their copy.
+            let mtime = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+            guard let mtime, mtime < Date().addingTimeInterval(-3600) else { continue }
+            try? FileManager.default.removeItem(at: url)
         }
     }
 
