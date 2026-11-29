@@ -16,6 +16,7 @@ mobi = "0.8"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
 rusqlite = { version = "0.41", features = ["bundled"] }
 uniffi = { version = "0.32", features = ["cli"] }
+serde_json = "1"
 
 [dev-dependencies]
 tempfile = "3"
@@ -26,3 +27,8 @@ zip = "9"
 # uniffi-bindgen CLI, invoked by build-core.sh to emit Swift bindings.
 name = "uniffi-bindgen"
 path = "src/bin/uniffi-bindgen.rs"
+
+[[bin]]
+# Local stdio MCP server for AI assistants; bundled next to the app executable.
+name = "katalog-mcp"
+path = "src/bin/katalog-mcp.rs"
