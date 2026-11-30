@@ -76,10 +76,6 @@ final class LibraryStore: ObservableObject {
             reopen()
         }
     }
-    /// Copy files into the library on import (vs. reference in place).
-    @Published var copyOnImport: Bool {
-        didSet { UserDefaults.standard.set(copyOnImport, forKey: "copyOnImport") }
-    }
     /// Sort copied files into Author/Title folders.
     @Published var keepOrganized: Bool {
         didSet { UserDefaults.standard.set(keepOrganized, forKey: "keepOrganized") }
@@ -132,7 +128,6 @@ final class LibraryStore: ObservableObject {
         Bookmark.resolveAll(key: Self.formerDirsKey)
         let (library, error) = Self.open(booksDir: dir)
         self.init(library: library, booksDir: dir,
-                  copyOnImport: d.object(forKey: "copyOnImport") as? Bool ?? true,
                   keepOrganized: d.object(forKey: "keepOrganized") as? Bool ?? true)
         openError = error
     }
@@ -153,10 +148,9 @@ final class LibraryStore: ObservableObject {
         return Notification.Name("org.stromer.katalog.library-changed.local")
     }()
 
-    init(library: Library, booksDir: String, copyOnImport: Bool, keepOrganized: Bool) {
+    init(library: Library, booksDir: String, keepOrganized: Bool) {
         self.lib = library
         self.booksDir = booksDir
-        self.copyOnImport = copyOnImport
         self.keepOrganized = keepOrganized
         NotificationCenter.default.addObserver(forName: Self.externalChange, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.refresh() }
@@ -248,7 +242,9 @@ final class LibraryStore: ObservableObject {
     func importAll(_ urls: [URL]) async {
         activeImports += 1
         defer { activeImports -= 1 }
-        let (lib, copy, organize) = (self.lib, copyOnImport, keepOrganized)
+        // Always copy: under the sandbox a file referenced in place is unreachable
+        // after a relaunch, and editing needs its folder, which was never granted.
+        let (lib, copy, organize) = (self.lib, true, keepOrganized)
         let (lastID, failed) = await Task.detached(priority: .userInitiated) {
             var lastID: Int64?
             var failed: [ImportReport.Failure] = []
@@ -306,7 +302,9 @@ final class LibraryStore: ObservableObject {
     func importBatch(_ urls: [URL]) async -> [DuplicatePrompt] {
         activeImports += 1
         defer { activeImports -= 1 }
-        let (lib, copy, organize) = (self.lib, copyOnImport, keepOrganized)
+        // Always copy: under the sandbox a file referenced in place is unreachable
+        // after a relaunch, and editing needs its folder, which was never granted.
+        let (lib, copy, organize) = (self.lib, true, keepOrganized)
         importProgress.total += urls.count
         // Chunks keep duplicate detection intact: earlier chunks are already in
         // the library when the next one is matched against it.

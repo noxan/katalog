@@ -14,9 +14,9 @@ import KatalogCore
     let fixture = repo.appendingPathComponent("core/tests/fixtures/sample.epub")
     let book = try library.import(epubPath: fixture.path, copy: true, organize: false)
     _ = try library.backfillFromFiles()
-    let store = LibraryStore(library: library, booksDir: dir, copyOnImport: true, keepOrganized: false)
+    let store = LibraryStore(library: library, booksDir: dir, keepOrganized: false)
     // The second card sees a snapshot from before the first save.
-    let secondStore = LibraryStore(library: library, booksDir: dir, copyOnImport: true, keepOrganized: false)
+    let secondStore = LibraryStore(library: library, booksDir: dir, keepOrganized: false)
     let model = ReviewModel()
     let item = ReviewItem(bookId: book.id, current: try #require(book.authors.first),
                           newAuthors: [], newTitle: nil, newIndex: nil)

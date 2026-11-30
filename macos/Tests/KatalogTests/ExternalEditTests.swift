@@ -13,7 +13,7 @@ private func makeStore() throws -> (LibraryStore, Book, URL) {
         .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
     let fixture = repo.appendingPathComponent("core/tests/fixtures/sample.epub")
     let book = try library.import(epubPath: fixture.path, copy: true, organize: true)
-    let store = LibraryStore(library: library, booksDir: dir, copyOnImport: true, keepOrganized: true)
+    let store = LibraryStore(library: library, booksDir: dir, keepOrganized: true)
     return (store, book, root)
 }
 

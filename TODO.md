@@ -4,10 +4,9 @@ From the November 2026 codebase review. IDs match the review discussion.
 
 ## Usability
 
-- [ ] **U6: Reference mode under the sandbox.** Books imported with "Copy files to
-  library" off have no saved bookmark, so edit and send fail with "file missing"
-  after a relaunch. Decide: (a) store a security-scoped bookmark per referenced
-  file (new DB column), or (b) drop the mode and always copy.
+- [x] **U6: Reference mode under the sandbox.** Dropped: imports always copy.
+  Editing writes a temp file beside the book, which the sandbox never grants for
+  a referenced file's folder. Books already referenced stay broken; re-import them.
 - [ ] **U7: Multi-select in the grid.** Decide the gesture first: click selects and
   double-click/Return/Space opens (Finder convention), or keep click-opens and
   use Cmd-click to select. Then: Shift/Cmd-click and Cmd-A, context and Book menu
@@ -45,8 +44,8 @@ From the November 2026 codebase review. IDs match the review discussion.
 - [ ] Offline, an author's other books get a series only when at least a quarter
   of them already carry it; "Find Series Online" covers the rest.
 - [ ] A card whose every book already has the change stays until the next refresh.
-- [ ] Applying a card to a referenced (not copied) book fails after a relaunch
-  under the sandbox, same cause as U6. The card lists the books it could not change.
+- [ ] Applying a card to a book referenced before U6 fails after a relaunch.
+  The card lists the books it could not change.
 - [ ] Exercise "Other…" and the failure list in the UI; only merging was run by hand.
 
 # MOBI converter gaps
