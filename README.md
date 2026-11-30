@@ -45,6 +45,31 @@ open it and drag Katalog to Applications. It is signed and notarized by Apple.
 
 Requires macOS 26 or later on Apple Silicon.
 
+## Use with Claude
+
+Katalog ships a small local server, so Claude can search your library and fix
+metadata for you ("find my Dune books and add the series number"). Edits go into
+the EPUB files and show up in the open app.
+
+Claude Desktop, in `claude_desktop_config.json`:
+
+```json
+{"mcpServers":{"katalog":{"command":"/Applications/Katalog.app/Contents/MacOS/katalog-mcp"}}}
+```
+
+Claude Code:
+
+```sh
+claude mcp add katalog -- /Applications/Katalog.app/Contents/MacOS/katalog-mcp
+```
+
+Tools: `search_books`, `get_book` and `update_book`.
+
+- ChatGPT's desktop app cannot use local servers.
+- Book descriptions come from the EPUB files, so treat them as untrusted text.
+- Open Katalog once after updating so the server can find your library. For a
+  library in another place, set `KATALOG_DB` to its `library.db` file.
+
 ## Roadmap
 
 - Automatic updates (Sparkle)
@@ -60,7 +85,8 @@ Ghostty-style architecture: a shared **Rust core** and a fully **native
 SwiftUI** app, with no cross-platform UI framework.
 
 ```
-core/    Rust: EPUB parsing (rbook), SQLite library (rusqlite), MOBI conversion
+core/    Rust: EPUB parsing (rbook), SQLite library (rusqlite), MOBI conversion,
+         katalog-mcp (stdio MCP server)
 macos/   SwiftUI app, links the core via a uniffi-generated xcframework
 ```
 

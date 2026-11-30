@@ -695,6 +695,7 @@ dependencies = [
  "percent-encoding",
  "rbook",
  "rusqlite",
+ "serde_json",
  "tempfile",
  "uniffi",
  "zip",

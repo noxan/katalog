@@ -137,11 +137,30 @@ final class LibraryStore: ObservableObject {
         openError = error
     }
 
+    /// Another process (katalog-mcp) posts this after editing the library. The
+    /// C callback can't capture, so it re-posts locally for the store to observe.
+    /// ponytail: neither observer is ever removed; the store lives as long as
+    /// the process.
+    private static let externalChange: Notification.Name = {
+        CFNotificationCenterAddObserver(
+            CFNotificationCenterGetDarwinNotifyCenter(), nil,
+            { _, _, _, _, _ in
+                DispatchQueue.main.async {
+                    NotificationCenter.default.post(name: LibraryStore.externalChange, object: nil)
+                }
+            },
+            "org.stromer.katalog.library-changed" as CFString, nil, .deliverImmediately)
+        return Notification.Name("org.stromer.katalog.library-changed.local")
+    }()
+
     init(library: Library, booksDir: String, copyOnImport: Bool, keepOrganized: Bool) {
         self.lib = library
         self.booksDir = booksDir
         self.copyOnImport = copyOnImport
         self.keepOrganized = keepOrganized
+        NotificationCenter.default.addObserver(forName: Self.externalChange, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refresh() }
+        }
         refresh()
         // One-time fill of fields older imports never read from their files.
         Task { [lib] in
@@ -339,7 +358,9 @@ final class LibraryStore: ObservableObject {
     /// Move the ebook to the system Trash before removing its database row.
     /// Finder records the original path, so its Put Back action restores the
     /// file to the managed library folder instead of losing it permanently.
-    func remove(_ book: Book) {
+    func remove(_ stale: Book) {
+        // The caller's copy may predate an external edit that moved the file.
+        guard let book = (try? lib.get(id: stale.id)) ?? nil else { refresh(); return }
         let url = URL(fileURLWithPath: book.filePath)
         if isManaged(book), FileManager.default.fileExists(atPath: url.path),
            (try? FileManager.default.trashItem(at: url, resultingItemURL: nil)) == nil {

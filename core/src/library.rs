@@ -79,6 +79,20 @@ pub struct BookEdit {
     pub remove_cover: bool,
 }
 
+/// A partial edit for [`Library::update_fields`]. Outer `None` leaves a field
+/// unchanged; for the nullable ones, inner `None` clears it.
+#[derive(Debug, Clone, Default)]
+pub struct BookPatch {
+    pub title: Option<String>,
+    pub authors: Option<Vec<String>>,
+    pub series: Option<Option<String>>,
+    pub series_index: Option<Option<f64>>,
+    pub publisher: Option<Option<String>>,
+    pub isbn: Option<Option<String>>,
+    pub language: Option<String>,
+    pub description: Option<Option<String>>,
+}
+
 /// A pending import that matches a book already in the library. Carries the
 /// incoming book's preview so the UI can show it next to the existing one.
 #[derive(Debug, Clone, uniffi::Record)]
@@ -106,6 +120,9 @@ pub struct Library {
     /// can't pick the same free path or interleave a move with an edit.
     /// Separate from `conn`, which stays short-held for plain reads.
     write: Mutex<()>,
+    /// `library.lock` next to the db: the same serialization across processes
+    /// (the app and the MCP server both mutate rows and epub files).
+    lock_file: fs::File,
     books_dir: PathBuf,
     covers_dir: PathBuf,
 }
@@ -157,9 +174,22 @@ impl Library {
         // ponytail: migrate pre-existing DBs; the ADD fails once the column exists, ignore it.
         let _ = conn.execute("ALTER TABLE books ADD COLUMN page_count INTEGER", []);
         normalize_stored_authors(&conn)?;
+        // Lets other processes (the MCP server) find the books folder without the app.
+        conn.execute_batch("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")?;
+        let stored: Option<String> = conn
+            .query_row("SELECT value FROM meta WHERE key = 'books_dir'", [], |r| r.get(0))
+            .ok();
+        let current = books_dir.to_string_lossy();
+        if stored.as_deref() != Some(&*current) {
+            conn.execute(
+                "INSERT OR REPLACE INTO meta (key, value) VALUES ('books_dir', ?1)",
+                [&*current],
+            )?;
+        }
         Ok(Arc::new(Library {
             conn: Mutex::new(conn),
             write: Mutex::new(()),
+            lock_file: open_lock_file(&db_path)?,
             books_dir,
             covers_dir,
         }))
@@ -172,6 +202,18 @@ impl Library {
     pub fn import(&self, epub_path: String, copy: bool, organize: bool) -> Result<Book, KatalogError> {
         // Held across the parse too: simplest, and an import is one logical write.
         let _w = self.write_lock();
+        // An in-place file may already be indexed (the app's restored-files scan
+        // can race a rename); never index one file twice.
+        if !copy {
+            use rusqlite::OptionalExtension;
+            let existing: Option<i64> = self
+                .lock()
+                .query_row("SELECT id FROM books WHERE file_path = ?1", [&epub_path], |r| r.get(0))
+                .optional()?;
+            if let Some(book) = existing.map(|id| self.get(id)).transpose()?.flatten() {
+                return Ok(book);
+            }
+        }
         let src = PathBuf::from(&epub_path);
         let meta = epub::parse(&src)?;
         self.index_parsed(meta, &src, copy, organize)
@@ -401,6 +443,178 @@ impl Library {
     /// cached cover if a new one was given, and update the index row.
     pub fn update(&self, id: i64, edit: BookEdit) -> Result<Book, KatalogError> {
         let _w = self.write_lock();
+        self.update_locked(id, edit)
+    }
+
+    /// Move every managed book into `new_dir`, keeping its path relative to the
+    /// library folder, and point its row at the new file. Files referenced in
+    /// place are left alone. Returns one message per book that could not be
+    /// moved; those stay where they are. Reopen the library on `new_dir` after.
+    pub fn move_books(&self, new_dir: String) -> Result<Vec<String>, KatalogError> {
+        let _w = self.write_lock();
+        let new_dir = PathBuf::from(new_dir);
+        let mut failed = Vec::new();
+        for book in self.list()? {
+            let old = PathBuf::from(&book.file_path);
+            let Ok(rel) = old.strip_prefix(&self.books_dir) else { continue };
+            let moved = (|| -> Result<PathBuf, KatalogError> {
+                let dest = new_dir.join(rel);
+                fs::create_dir_all(dest.parent().unwrap_or(&new_dir))?;
+                let dest = free_path(dest);
+                // rename fails across volumes; copy then delete covers that.
+                if fs::rename(&old, &dest).is_err() {
+                    fs::copy(&old, &dest)?;
+                    // Don't leave a copy the restore scan would index as a duplicate.
+                    if let Err(e) = fs::remove_file(&old) {
+                        let _ = fs::remove_file(&dest);
+                        return Err(e.into());
+                    }
+                }
+                let updated = self.lock().execute(
+                    "UPDATE books SET file_path = ?1 WHERE id = ?2",
+                    rusqlite::params![dest.to_string_lossy(), book.id],
+                );
+                if let Err(e) = updated {
+                    // Put the file back so the row's path still exists.
+                    if fs::rename(&dest, &old).is_err() && fs::copy(&dest, &old).is_ok() {
+                        let _ = fs::remove_file(&dest);
+                    }
+                    return Err(e.into());
+                }
+                Ok(dest)
+            })();
+            match moved {
+                Ok(_) => self.prune_empty_dirs(old.parent().map(Path::to_path_buf)),
+                Err(e) => failed.push(format!("{}: {e}", book.title)),
+            }
+        }
+        Ok(failed)
+    }
+
+    /// Validate a book is a transferable epub and return its source path.
+    /// The platform layer performs the actual copy to the device volume.
+    pub fn prepare_transfer(&self, id: i64) -> Result<String, KatalogError> {
+        let book = self
+            .get(id)?
+            .ok_or_else(|| KatalogError::Message(format!("no book with id {id}")))?;
+        let path = PathBuf::from(&book.file_path);
+        if book.format != "epub" {
+            return Err(KatalogError::Message(format!("not an epub: {}", book.format)));
+        }
+        if !path.exists() {
+            return Err(KatalogError::Message(format!("file missing: {}", book.file_path)));
+        }
+        Ok(book.file_path)
+    }
+}
+
+/// Match keys for a book's metadata (ISBN + normalized title). Same primitive
+/// the device layer uses, so import dedup and "on device" agree.
+#[uniffi::export]
+pub fn book_keys(title: String, isbn: Option<String>) -> Vec<String> {
+    matching::keys_for(&title, isbn.as_deref())
+}
+
+/// Convert an epub to a Kindle-native MOBI file at `out_path`.
+#[uniffi::export]
+pub fn convert_epub_to_mobi(epub_path: String, out_path: String) -> Result<(), KatalogError> {
+    crate::mobi::epub_to_mobi(&epub_path, &out_path).map_err(KatalogError::from)
+}
+
+/// Match keys for a file on disk. Epub and MOBI/AZW3 are parsed for real
+/// metadata; anything else falls back to its filename as the title.
+#[uniffi::export]
+pub fn file_keys(path: String) -> Result<Vec<String>, KatalogError> {
+    let p = PathBuf::from(&path);
+    let ext = p
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    match ext.as_str() {
+        "epub" => {
+            let meta = epub::parse_metadata(&p)?;
+            Ok(matching::keys_for(&meta.title, meta.isbn.as_deref()))
+        }
+        // AZW3/KF8 still carry the MOBI EXTH metadata block. Reading files off a
+        // device is untrusted, so guard against a parser panic and fall back.
+        "mobi" | "azw" | "azw3" | "prc" => {
+            let parsed = std::panic::catch_unwind(|| {
+                let m = mobi::MobiMetadata::from_path(&p).ok()?;
+                Some(matching::keys_for(&m.title(), m.isbn().as_deref()))
+            })
+            .ok()
+            .flatten();
+            Ok(parsed.unwrap_or_else(|| matching::keys_for(filestem(&p), None)))
+        }
+        _ => Ok(matching::keys_for(filestem(&p), None)),
+    }
+}
+
+/// Authors from a file's own metadata, for confirming a title match is the same
+/// book. Empty for unknown formats or any parse failure.
+#[uniffi::export]
+pub fn file_authors(path: String) -> Vec<String> {
+    let p = PathBuf::from(&path);
+    let ext = p
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    match ext.as_str() {
+        "epub" => epub::parse_metadata(&p).map(|m| m.authors).unwrap_or_default(),
+        "mobi" | "azw" | "azw3" | "prc" => std::panic::catch_unwind(|| {
+            mobi::MobiMetadata::from_path(&p).ok().and_then(|m| m.author())
+        })
+        .ok()
+        .flatten()
+        .into_iter()
+        .collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn filestem(p: &Path) -> &str {
+    p.file_stem().and_then(|s| s.to_str()).unwrap_or_default()
+}
+
+impl Library {
+
+    /// Overlay the provided fields onto the book's current metadata and apply it.
+    /// Reads inside the write lock so a save landing in between isn't overwritten.
+    pub fn update_fields(&self, id: i64, patch: BookPatch) -> Result<Book, KatalogError> {
+        let _w = self.write_lock();
+        let book = self
+            .get(id)?
+            .ok_or_else(|| KatalogError::Message(format!("no book with id {id}")))?;
+        // The EPUB only stores an index together with a series.
+        let clears_series = matches!(patch.series, Some(None));
+        let mut edit = BookEdit {
+            title: book.title,
+            authors: book.authors,
+            series: book.series,
+            series_index: book.series_index,
+            publisher: book.publisher,
+            isbn: book.isbn,
+            language: book.language,
+            description: book.description,
+            cover: None,
+            remove_cover: false,
+        };
+        if let Some(v) = patch.title { edit.title = v; }
+        if let Some(v) = patch.authors { edit.authors = v; }
+        if let Some(v) = patch.series { edit.series = v; }
+        if clears_series { edit.series_index = None; }
+        if let Some(v) = patch.series_index { edit.series_index = v; }
+        if let Some(v) = patch.publisher { edit.publisher = v; }
+        if let Some(v) = patch.isbn { edit.isbn = v; }
+        if let Some(v) = patch.language { edit.language = Some(v); }
+        if let Some(v) = patch.description { edit.description = v; }
+        self.update_locked(id, edit)
+    }
+
+    /// `update` with the write lock already held by the caller.
+    fn update_locked(&self, id: i64, edit: BookEdit) -> Result<Book, KatalogError> {
         let book = self
             .get(id)?
             .ok_or_else(|| KatalogError::Message(format!("no book with id {id}")))?;
@@ -562,140 +776,6 @@ impl Library {
             .ok_or_else(|| KatalogError::Message("book vanished after update".into()))
     }
 
-    /// Move every managed book into `new_dir`, keeping its path relative to the
-    /// library folder, and point its row at the new file. Files referenced in
-    /// place are left alone. Returns one message per book that could not be
-    /// moved; those stay where they are. Reopen the library on `new_dir` after.
-    pub fn move_books(&self, new_dir: String) -> Result<Vec<String>, KatalogError> {
-        let _w = self.write_lock();
-        let new_dir = PathBuf::from(new_dir);
-        let mut failed = Vec::new();
-        for book in self.list()? {
-            let old = PathBuf::from(&book.file_path);
-            let Ok(rel) = old.strip_prefix(&self.books_dir) else { continue };
-            let moved = (|| -> Result<PathBuf, KatalogError> {
-                let dest = new_dir.join(rel);
-                fs::create_dir_all(dest.parent().unwrap_or(&new_dir))?;
-                let dest = free_path(dest);
-                // rename fails across volumes; copy then delete covers that.
-                if fs::rename(&old, &dest).is_err() {
-                    fs::copy(&old, &dest)?;
-                    // Don't leave a copy the restore scan would index as a duplicate.
-                    if let Err(e) = fs::remove_file(&old) {
-                        let _ = fs::remove_file(&dest);
-                        return Err(e.into());
-                    }
-                }
-                let updated = self.lock().execute(
-                    "UPDATE books SET file_path = ?1 WHERE id = ?2",
-                    rusqlite::params![dest.to_string_lossy(), book.id],
-                );
-                if let Err(e) = updated {
-                    // Put the file back so the row's path still exists.
-                    if fs::rename(&dest, &old).is_err() && fs::copy(&dest, &old).is_ok() {
-                        let _ = fs::remove_file(&dest);
-                    }
-                    return Err(e.into());
-                }
-                Ok(dest)
-            })();
-            match moved {
-                Ok(_) => self.prune_empty_dirs(old.parent().map(Path::to_path_buf)),
-                Err(e) => failed.push(format!("{}: {e}", book.title)),
-            }
-        }
-        Ok(failed)
-    }
-
-    /// Validate a book is a transferable epub and return its source path.
-    /// The platform layer performs the actual copy to the device volume.
-    pub fn prepare_transfer(&self, id: i64) -> Result<String, KatalogError> {
-        let book = self
-            .get(id)?
-            .ok_or_else(|| KatalogError::Message(format!("no book with id {id}")))?;
-        let path = PathBuf::from(&book.file_path);
-        if book.format != "epub" {
-            return Err(KatalogError::Message(format!("not an epub: {}", book.format)));
-        }
-        if !path.exists() {
-            return Err(KatalogError::Message(format!("file missing: {}", book.file_path)));
-        }
-        Ok(book.file_path)
-    }
-}
-
-/// Match keys for a book's metadata (ISBN + normalized title). Same primitive
-/// the device layer uses, so import dedup and "on device" agree.
-#[uniffi::export]
-pub fn book_keys(title: String, isbn: Option<String>) -> Vec<String> {
-    matching::keys_for(&title, isbn.as_deref())
-}
-
-/// Convert an epub to a Kindle-native MOBI file at `out_path`.
-#[uniffi::export]
-pub fn convert_epub_to_mobi(epub_path: String, out_path: String) -> Result<(), KatalogError> {
-    crate::mobi::epub_to_mobi(&epub_path, &out_path).map_err(KatalogError::from)
-}
-
-/// Match keys for a file on disk. Epub and MOBI/AZW3 are parsed for real
-/// metadata; anything else falls back to its filename as the title.
-#[uniffi::export]
-pub fn file_keys(path: String) -> Result<Vec<String>, KatalogError> {
-    let p = PathBuf::from(&path);
-    let ext = p
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(str::to_ascii_lowercase)
-        .unwrap_or_default();
-    match ext.as_str() {
-        "epub" => {
-            let meta = epub::parse_metadata(&p)?;
-            Ok(matching::keys_for(&meta.title, meta.isbn.as_deref()))
-        }
-        // AZW3/KF8 still carry the MOBI EXTH metadata block. Reading files off a
-        // device is untrusted, so guard against a parser panic and fall back.
-        "mobi" | "azw" | "azw3" | "prc" => {
-            let parsed = std::panic::catch_unwind(|| {
-                let m = mobi::MobiMetadata::from_path(&p).ok()?;
-                Some(matching::keys_for(&m.title(), m.isbn().as_deref()))
-            })
-            .ok()
-            .flatten();
-            Ok(parsed.unwrap_or_else(|| matching::keys_for(filestem(&p), None)))
-        }
-        _ => Ok(matching::keys_for(filestem(&p), None)),
-    }
-}
-
-/// Authors from a file's own metadata, for confirming a title match is the same
-/// book. Empty for unknown formats or any parse failure.
-#[uniffi::export]
-pub fn file_authors(path: String) -> Vec<String> {
-    let p = PathBuf::from(&path);
-    let ext = p
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(str::to_ascii_lowercase)
-        .unwrap_or_default();
-    match ext.as_str() {
-        "epub" => epub::parse_metadata(&p).map(|m| m.authors).unwrap_or_default(),
-        "mobi" | "azw" | "azw3" | "prc" => std::panic::catch_unwind(|| {
-            mobi::MobiMetadata::from_path(&p).ok().and_then(|m| m.author())
-        })
-        .ok()
-        .flatten()
-        .into_iter()
-        .collect(),
-        _ => Vec::new(),
-    }
-}
-
-fn filestem(p: &Path) -> &str {
-    p.file_stem().and_then(|s| s.to_str()).unwrap_or_default()
-}
-
-impl Library {
-
     /// The half of `import` after parsing. Split out so a batch import can reuse
     /// the metadata it already parsed for duplicate detection instead of opening
     /// and parsing every epub twice.
@@ -785,8 +865,12 @@ impl Library {
             .ok_or_else(|| KatalogError::Message("book vanished after insert".into()))
     }
 
-    fn write_lock(&self) -> std::sync::MutexGuard<'_, ()> {
-        self.write.lock().unwrap_or_else(|e| e.into_inner())
+    /// Thread mutex first, then the cross-process file lock, always in that order.
+    fn write_lock(&self) -> WriteGuard<'_> {
+        let _thread = self.write.lock().unwrap_or_else(|e| e.into_inner());
+        // Blocks until the other process lets go; the OS drops it if we die.
+        let _ = self.lock_file.lock();
+        WriteGuard { _thread, file: &self.lock_file }
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Connection> {
@@ -830,6 +914,55 @@ impl Library {
             }
             dir = d.parent().map(Path::to_path_buf);
         }
+    }
+}
+
+/// Holds both write locks; the file lock is released before the mutex.
+struct WriteGuard<'a> {
+    _thread: std::sync::MutexGuard<'a, ()>,
+    file: &'a fs::File,
+}
+
+impl Drop for WriteGuard<'_> {
+    fn drop(&mut self) {
+        let _ = self.file.unlock();
+    }
+}
+
+fn open_lock_file(db_path: &str) -> Result<fs::File, KatalogError> {
+    let dir = Path::new(db_path).parent().unwrap_or(Path::new("."));
+    Ok(fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join("library.lock"))?)
+}
+
+impl Library {
+    /// Open a library another process created, with no side effects: nothing is
+    /// created, migrated or normalized, and the books folder comes from `meta`.
+    // ponytail: books_dir is read once per open, not under the write lock; if the user moves the library folder mid-call the file is simply treated as unmanaged and not reorganized.
+    pub fn open_existing(db_path: &str) -> Result<Arc<Self>, KatalogError> {
+        if !Path::new(db_path).is_file() {
+            return Err(KatalogError::Message("library database not found".into()));
+        }
+        let stale = || KatalogError::Message("Open the current version of Katalog once, then try again.".into());
+        let conn = Connection::open_with_flags(db_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        let books_dir: String = conn
+            .query_row("SELECT value FROM meta WHERE key = 'books_dir'", [], |r| r.get(0))
+            .map_err(|e| match e {
+                rusqlite::Error::QueryReturnedNoRows => stale(),
+                rusqlite::Error::SqliteFailure(_, Some(m)) if m.contains("no such table") => stale(),
+                e => e.into(),
+            })?;
+        let covers_dir = Path::new(db_path).parent().unwrap_or(Path::new(".")).join("Covers");
+        Ok(Arc::new(Library {
+            conn: Mutex::new(conn),
+            write: Mutex::new(()),
+            lock_file: open_lock_file(db_path)?,
+            books_dir: PathBuf::from(books_dir),
+            covers_dir,
+        }))
     }
 }
 
