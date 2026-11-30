@@ -39,12 +39,7 @@ struct SettingsView: View {
 
             Section {
                 Toggle("Keep library folder organized", isOn: bind(\.keepOrganized))
-                    .disabled(!store.copyOnImport)
                 Text("Places files into author and title folders.")
-                    .font(.caption).foregroundStyle(.secondary)
-
-                Toggle("Copy files to library when adding", isOn: bind(\.copyOnImport))
-                Text("When off, the library references files where they are.")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
