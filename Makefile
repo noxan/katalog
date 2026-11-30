@@ -29,6 +29,8 @@ ENTITLEMENTS ?= macos/Katalog.entitlements
 # the hardened runtime + secure timestamp that notarization insists on.
 SIGN ?= -
 CODESIGN_FLAGS ?=
+# ponytail: one retry; Developer ID signing hits Apple's timestamp server, which flakes.
+CODESIGN = retry() { "$$@" || { sleep 2; "$$@"; }; }; retry codesign
 
 # Assemble a real Katalog.app (self-contained: core links statically) and
 # register it with LaunchServices so it shows up as an .epub handler.
@@ -43,8 +45,8 @@ bundle: app
 	cp macos/.build/$(CONFIG)/Katalog dist/Katalog.app/Contents/MacOS/Katalog
 	macos/build-icon.sh macos/icon.svg dist/Katalog.app/Contents/Resources/AppIcon.icns
 	cp target/release/katalog-mcp dist/Katalog.app/Contents/MacOS/katalog-mcp
-	codesign --force --sign "$(SIGN)" $(CODESIGN_FLAGS) --identifier org.stromer.katalog.mcp dist/Katalog.app/Contents/MacOS/katalog-mcp
-	codesign --force --sign "$(SIGN)" $(CODESIGN_FLAGS) $(if $(ENTITLEMENTS),--entitlements $(ENTITLEMENTS)) dist/Katalog.app
+	$(CODESIGN) --force --sign "$(SIGN)" $(CODESIGN_FLAGS) --identifier org.stromer.katalog.mcp dist/Katalog.app/Contents/MacOS/katalog-mcp
+	$(CODESIGN) --force --sign "$(SIGN)" $(CODESIGN_FLAGS) $(if $(ENTITLEMENTS),--entitlements $(ENTITLEMENTS)) dist/Katalog.app
 	/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$(PWD)/dist/Katalog.app"
 	@echo "Built dist/Katalog.app — set default via Finder Get Info → Open With → Change All."
 
