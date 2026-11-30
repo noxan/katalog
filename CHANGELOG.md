@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.4.0 — 2026-11-30
+
+### Added
+- **katalog-mcp**: a local MCP server, bundled in the app, that lets Claude search and edit your library. There's a guide for using Katalog with Claude.
+- **Find series online**: a button in Review's Series section looks books up on Wikidata, with progress and a Stop button. Results are cached, so they still show after a relaunch without a network connection.
+- Review suggests a series for an author's other books when two of their books or most of them are already in it.
+- Review offers to clear series values that aren't really series, such as "Novel", "SF Masterworks" or the publisher's name.
+- The library reloads when another app changes it or when Katalog comes back to the front. The detail card updates too.
+
+### Changed
+- Series are found in more title shapes, such as "Title (Series, #3)", "(Series Book 3)", "Series, Vol. 1", "Series - Tome 1 - Title" and "Series (Livre 1) - Title".
+- A bare number in a title counts as a series number only when it is zero-padded, the series is already in your library, or two books share it.
+- Library and edition lines are treated as imprints, not series.
+- Series found online use the English name, then the book's language, then the multilingual label.
+
+### Fixed
+- Saving an edit no longer overwrites changes made elsewhere in the meantime.
+- Removing a book deletes its current file, not an old copy.
+- A series is no longer rejected because one book lists the publisher's name.
+- A series number is dropped when its series is cleared or replaced.
+- Series suggestions skip books whose series has changed since the suggestion was made.
+- Hyphens in surnames are kept.
+- Author names like "Tolkien, J.R.R." and "King Jr." are matched correctly in online searches.
+- The online lookup stops on server errors, waits as long as the server asks, and doesn't cache failed lookups. Stopping it keeps the series already found.
+
 ## 0.3.0 — 2026-11-29
 
 ### Added
